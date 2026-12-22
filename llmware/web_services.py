@@ -363,7 +363,7 @@ class WebSiteParser:
             from urllib.request import urlopen, Request
             import lxml
 
-        except ModuleNotFoundError or ImportError:
+        except ImportError:
             raise LLMWareException(message="Exception: to use WebSiteParser requires additional Python "
                                            "dependencies via pip install:  "
                                            "\n -- pip3 install beautifulsoup4 (or bs4)"
