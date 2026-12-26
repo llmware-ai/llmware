@@ -1,4 +1,4 @@
-# Copyright 2023-2026 llmware
+# Copyright 2023-2027 llmware
 
 # Licensed under the Apache License, Version 2.0 (the "License"); you
 # may not use this file except in compliance with the License.  You
@@ -13,9 +13,10 @@
 # permissions and limitations under the License.
 
 """The models module implements the model registry, the catalog for models and prompts, and classes that
-implement the interface for each of the supported models. """
+implement the interface for each of the supported models. The models module can be used in a standalone
+manner with model_configs, gguf_configs and /lib backend files """
 
-import os, logging, json, requests, tempfile, ast, time, shutil, importlib, sys, ctypes
+import os, logging, json, tempfile, ast, time, shutil, importlib, sys, ctypes, random
 
 from collections import deque
 from importlib import util
@@ -60,6 +61,11 @@ ort = None
 logger = logging.getLogger(__name__)
 logger.setLevel(level=LLMWareConfig().get_logging_level_by_module(__name__))
 
+try:
+    import requests
+except Exception as e:
+    logger.warning(f"Unable to import requests library - will not be able to connect to request resources")
+
 
 class _ModelRegistry:
 
@@ -73,34 +79,52 @@ class _ModelRegistry:
     #   pulls default model list from model_configs.py
     registered_models = global_model_repo_catalog_list
 
+    models_module = "llmware.models"
+
     #   global list of supported model classes with module lookup - and placeholder for other attributes over time
-    model_classes = {"ONNXGenerativeModel": {"module": "llmware.models", "open_source": True},
-                     "OVGenerativeModel": {"module": "llmware.models", "open_source": True},
-                     "GGUFGenerativeModel": {"module": "llmware.models", "open_source":True},
-                     "GGUFVisionGenerativeModel": {"module": "llmware.models", "open_source":True},
-                     "OVVisionGenerativeModel": {"module": "llmware.models", "open_source": True},
-                     "ONNXQNNGenerativeModel": {"module": "llmware.models", "open_source":True},
-                     "ONNXEmbeddingModel": {"module": "llmware.models", "open_source": True},
-                     "ONNXVisionGenerativeModel": {"module": "llmware.models", "open_source":True},
-                     "OVEmbeddingModel": {"module": "llmware.models", "open_source": True},
-                     "WindowsLocalFoundryModel": {"module": "llmware.models", "open_source":True},
-                     "WhisperCPPModel": {"module": "llmware.models", "open_source": True},
-                     "HFGenerativeModel": {"module": "llmware.models", "open_source":True},
-                     "HFReRankerModel": {"module": "llmware.models", "open_source": True},
-                     "LLMWareModel": {"module": "llmware.models", "open_source": True},
-                     "LLMWareSemanticModel": {"module": "llmware.models", "open_source": True},
-                     "HFEmbeddingModel": {"module": "llmware.models", "open_source": True},
-                     "OpenChatModel": {"module": "llmware.models", "open_source": True},
-                     "OllamaModel":{"module": "llmware.models", "open_source": True},
-                     "OpenAIGenModel":{"module": "llmware.models", "open_source": False},
-                     "ClaudeModel":{"module": "llmware.models", "open_source": False},
-                     "GoogleGeminiModel":{"module": "llmware.models", "open_source": False},
-                     "OpenAIEmbeddingModel":{"module": "llmware.models", "open_source": False},
+    model_classes = {"ONNXGenerativeModel": {"module": models_module, "open_source": True},
+                     "OVGenerativeModel": {"module": models_module, "open_source": True},
+                     "GGUFGenerativeModel": {"module": models_module, "open_source":True},
+                     "GGUFVisionGenerativeModel": {"module": models_module, "open_source":True},
+                     "OVVisionGenerativeModel": {"module": models_module, "open_source": True},
+                     "ONNXQNNGenerativeModel": {"module": models_module, "open_source":True},
+                     "ONNXEmbeddingModel": {"module": models_module, "open_source": True},
+                     "ONNXVisionGenerativeModel": {"module": models_module, "open_source":True},
+                     "OVEmbeddingModel": {"module": models_module, "open_source": True},
+                     "WindowsLocalFoundryModel": {"module": models_module, "open_source":True},
+                     "WhisperCPPModel": {"module": models_module, "open_source": True},
+                     "HFGenerativeModel": {"module": models_module, "open_source":True},
+                     "HFReRankerModel": {"module": models_module, "open_source": True},
+                     "LLMWareModel": {"module": models_module, "open_source": True},
+                     "LLMWareSemanticModel": {"module": models_module, "open_source": True},
+                     "HFEmbeddingModel": {"module": models_module, "open_source": True},
+                     "OpenChatModel": {"module": models_module, "open_source": True},
+                     "OllamaModel":{"module": models_module, "open_source": True},
+                     "CerebrasModel": {"module": models_module, "open_source": True},
+                     "TogetherAIModel": {"module": models_module, "open_source": True},
+                     "BedrockAWSModel": {"module": models_module, "open_source": True},
+                     "AzureFoundryModel": {"module": models_module, "open_source": True},
+                     "OpenAIGenModel":{"module": models_module, "open_source": False},
+                     "ClaudeModel":{"module": models_module, "open_source": False},
+                     "GoogleGeminiModel":{"module": models_module, "open_source": False},
+                     "GrokModel": {"module": models_module, "open_source": False},
+                     "OpenAIEmbeddingModel":{"module": models_module, "open_source": False}
                      }
 
     model_catalog_state_attributes = ["selected_model", "loaded_model_name", "loaded_model_class", "temperature",
                                       "api_endpoint", "get_logits", "max_output", "sample",
                                       "force_reload", "account_name", "library_name", "api_key"]
+
+    model_key_mapping = {"OpenAIGenModel": "USER_MANAGED_OPENAI_KEY",
+                         "ClaudeModel": "USER_MANAGED_ANTHROPIC_KEY",
+                         "GoogleGeminiModel": "USER_MANAGED_GOOGLE_KEY",
+                         "GrokModel": "USER_MANAGED_GROK_KEY",
+                         "CerebrasModel": "USER_MANAGED_CEREBRAS_KEY",
+                         "TogetherAIModel": "USER_MANAGED_TOGETHER_AI_KEY",
+                         "BedrockAWSModel": "USER_MANAGED_BEDROCK_AWS_KEY",
+                         "AzureFoundryModel": "USER_MANAGED_AZURE_FOUNDRY_KEY",
+                         "OpenAIEmbeddingModel": "USER_MANAGED_OPENAI_KEY"
+                         }
 
     #   model card validation for registering new model - required attributes
     min_required_fields = ["model_name", "model_family", "model_category"]
@@ -247,8 +271,8 @@ class _ModelRegistry:
 
                     # permits registering of new model card but issues warning
 
-                    logger.warning(f"this prompt wrapper - {pwrap} - is not registered which may lead "
-                                   f"to unpredictable results in inference - you should register this prompt "
+                    logger.warning(f"_ModelRegistry - validate - this prompt wrapper - {pwrap} - is not registered "
+                                   f"which may lead to unpredictable results in inference - you should register this prompt "
                                    f"format for better results.")
 
         return True
@@ -268,11 +292,10 @@ class _ModelRegistry:
 
                     if not over_write:
 
-                        raise LLMWareException(message=f"Exception: model name overlaps with another model already "
+                        raise LLMWareException(message=f"Model name overlaps with another model already "
                                                        f"in the ModelCatalog - {model}")
 
                     else:
-                        # logger.warning(f"_ModelRegistry - over-write = True - {model['model_name']} - mew model added.")
 
                         del cls.registered_models[i]
 
@@ -281,7 +304,7 @@ class _ModelRegistry:
             cls.registered_models.append(model_card_dict)
 
         else:
-            raise LLMWareException(message="New Model Card is Missing Keys")
+            raise LLMWareException(message=f"New Model Card is Missing Keys - the following keys are required - {cls.min_required_fields}")
 
         return model_card_dict
 
@@ -509,6 +532,54 @@ def pull_snapshot_from_hf(model_card, local_model_repo_path, api_key=None, **kwa
     return local_model_repo_path
 
 
+class ModelCredentials:
+
+    """ Simple registry for model keys - which can be saved by either simple name,
+    e.g., 'OPENAI_KEY', or by Model Class, e.g., 'OpenAIGenModel'
+
+    Explicitly registered credentials with ModelCredentials will take precedence over os env keys
+    which will be used as 'fall back' if no saved credentials found within Model Credentials """
+
+    _model_credentials = {}
+
+    _model_lookup = {"OpenAIGenModel": "OPENAI_KEY",
+                     "OpenAIEmbeddingModel": "OPENAI_KEY",
+                     "AzureFoundryModel": "AZURE_FOUNDRY_KEY",
+                     "CerebrasModel": "CEREBRAS_KEY",
+                     "TogetherAIModel": "TOGETHER_AI_KEY",
+                     "ClaudeModel": "ANTHROPIC_KEY",
+                     "GrokModel": "GROK_KEY",
+                     "BedrockAWSModel": "BEDROCK_AWS_KEY",
+                     "GoogleGeminiModel": "GOOGLE_GEMINI_KEY"
+                     }
+
+    @classmethod
+    def set_credential(cls, short_name="", model_class="", value=""):
+
+        """ Add/update credential """
+
+        if model_class and not short_name:
+            short_name = cls._model_lookup.get(model_class, "")
+
+        if short_name:
+            cls._model_credentials.update({short_name: value})
+
+        return True
+
+    @classmethod
+    def get_credential(cls, short_name="", model_class=""):
+
+        """ Get previously saved credential - will fail silently if credential not available """
+
+        if model_class and not short_name:
+            short_name = cls._model_lookup.get(model_class, "")
+
+        if short_name:
+            return cls._model_credentials.get(short_name)
+
+        return ""
+
+
 class ModelCatalog:
 
     """ ModelCatalog is the main class responsible for model lookup of (1) Model Card and (2) Finding Model Class.
@@ -562,7 +633,7 @@ class ModelCatalog:
     def pull_latest_manifest(self):
         """ Not implemented currently """
         # will add to check manifest in global repo and make available for pull down
-        return 0
+        return True
 
     def reset_to_default_catalog(self):
         """ Resets model catalog to default list in model_configs """
@@ -581,7 +652,7 @@ class ModelCatalog:
         with open(os.path.join(fp, fn), "w", encoding='utf-8') as outfile:
             outfile.write(json_dict)
 
-        return 0
+        return True
 
     def load_model_registry(self, fp=None, fn="llmware_model_catalog.json"):
 
@@ -597,7 +668,7 @@ class ModelCatalog:
 
         self.global_model_list = _ModelRegistry().get_model_list()
 
-        return 0
+        return True
 
     def load_prompt_wrapper_registry(self, fp=None, fn="prompt_wrappers.json"):
 
@@ -676,7 +747,7 @@ class ModelCatalog:
 
         self.global_model_list = _ModelRegistry().get_model_list()
 
-        return 0
+        return True
 
     def register_new_model_card(self, model_card_dict):
 
@@ -687,7 +758,7 @@ class ModelCatalog:
         #   update the global list in ModelCatalog instance
         self.global_model_list = _ModelRegistry().get_model_list()
 
-        return 0
+        return True
 
     def delete_model_card(self, model_name):
 
@@ -698,7 +769,7 @@ class ModelCatalog:
         #   update current ModelCatalog instance
         self.global_model_list = _ModelRegistry().get_model_list()
 
-        return 0
+        return True
 
     def register_new_finetune_wrapper(self, name, main_start="", main_stop="", llm_start="",
                                       system_start="", system_stop=""):
@@ -725,7 +796,7 @@ class ModelCatalog:
 
         _ModelRegistry().add_wrapper(name, new_dict)
 
-        return 0
+        return True
 
     def get_list_registered_finetune_wrappers(self):
 
@@ -765,7 +836,7 @@ class ModelCatalog:
                       "hf_repo": hf_model_name,
                       "display_name": display_name, "temperature": temperature, "trailing_space": trailing_space,
                       "model_family": "HFGenerativeModel", "model_category": "generative_local",
-                      "model_location": "hf_repo", "instruction_following": False,
+                      "model_location": "hf_repo",
                       "link": link,
                       "custom_model_files": [], "custom_model_repo": ""}
 
@@ -803,7 +874,7 @@ class ModelCatalog:
 
     def register_gguf_model(self, model_name, gguf_model_repo, gguf_model_file_name, prompt_wrapper=None,
                             eos_token_id=0, display_name=None,trailing_space="", temperature=0.3,
-                            context_window=2048, instruction_following=True):
+                            context_window=2048, **kwargs):
 
         """ Registers a new GGUF model in model catalog - by default, assumes that the GGUF file is in a Huggingface
         repository, and will be pulled directly from that repository into a local model_repo cache.
@@ -824,7 +895,7 @@ class ModelCatalog:
         new_model_card_dict = {"model_name": model_name, "display_name": display_name,
                                "model_family": "GGUFGenerativeModel", "model_category": "generative_local",
                                "model_location": "llmware_repo", "context_window": context_window,
-                               "instruction_following": instruction_following, "prompt_wrapper": prompt_wrapper,
+                               "prompt_wrapper": prompt_wrapper,
                                "temperature": temperature, "trailing_space": trailing_space,
                                "eos_token_id": eos_token_id,
                                "gguf_file": gguf_model_file_name,
@@ -841,8 +912,7 @@ class ModelCatalog:
         return new_model_card_dict
 
     def register_open_chat_model(self, model_name, api_base=None, model_type="chat", display_name=None,
-                                 context_window=4096, instruction_following=True, prompt_wrapper="",
-                                 temperature=0.5):
+                                 context_window=4096, prompt_wrapper="", temperature=0.0):
 
         """ Add any open chat model into the LLMWare Model Catalog for easy access, e.g.,
 
@@ -866,7 +936,6 @@ class ModelCatalog:
                                "display_name": display_name,
                                "model_family": "OpenChatModel", "model_category": "generative-api",
                                "model_location": "api", "context_window": context_window,
-                               "instruction_following": instruction_following,
                                "temperature": temperature, "trailing_space": "",
                                "api_base": api_base
                                }
@@ -875,11 +944,11 @@ class ModelCatalog:
 
         self.global_model_list = _ModelRegistry().get_model_list()
 
-        return 0
+        return True
 
     def register_ollama_model(self, model_name, host="localhost", port=11434, model_type="chat",
                               raw=False, stream=False, display_name=None, context_window=4096,
-                              instruction_following=True, prompt_wrapper="", temperature=0.5):
+                              prompt_wrapper="", temperature=0.5):
 
         """ Add any Ollama model into Model Catalog - key parameters:
 
@@ -906,7 +975,6 @@ class ModelCatalog:
                                "display_name": display_name,
                                "model_family": "OllamaModel", "model_category": "generative-api",
                                "model_location": "api", "context_window": context_window,
-                               "instruction_following": instruction_following,
                                "temperature": temperature, "trailing_space": "",
                                "raw_mode": False, "stream_mode": False
                                }
@@ -915,7 +983,7 @@ class ModelCatalog:
 
         self.global_model_list = _ModelRegistry().get_model_list()
 
-        return 0
+        return True
 
     def setup_custom_llmware_inference_server(self, uri_string, secret_key=None):
 
@@ -1070,25 +1138,23 @@ class ModelCatalog:
         # step 1- lookup model card from the catalog
         model_card = self.lookup_model_card(self.selected_model)
         if not model_card:
-            logger.error(f"error: ModelCatalog - unexpected - could not identify model card for "
+            logger.error(f"ModelCatalog - unexpected - could not identify model card for "
                          f"selected model - {self.selected_model}")
 
             raise ModelNotFoundException(self.selected_model)
 
-        # new - 1020 add
         if self.model_kwargs:
             if not kwargs:
                 kwargs = {}
             for k,v in self.model_kwargs.items():
                 kwargs.update({k:v})
-        # end - new add
 
         # step 2- instantiate the right model class
         my_model = self.get_model_by_name(model_card["model_name"], api_key=self.api_key,
                                           api_endpoint=self.api_endpoint, **kwargs)
 
         if not my_model:
-            logger.error(f"error: ModelCatalog - unexpected - could not identify the model - "
+            logger.error(f"ModelCatalog - unexpected - could not identify the model - "
                          f"{self.selected_model}")
 
             raise ModelNotFoundException(self.selected_model)
@@ -1106,10 +1172,9 @@ class ModelCatalog:
 
         else:
             # if api_key passed, save as environ variable
-            # TODO - look at this
             if api_key:
                 my_model.set_api_key(api_key)
-                os.environ[selected_model] = api_key
+                # os.environ[selected_model] = api_key
 
             # pass model name to the model directly
             my_model.model_name = selected_model
@@ -1215,6 +1280,8 @@ class ModelCatalog:
                                                f"could not identify a supporting fetch method to "
                                                f"retrieve selected model from model repository."))
 
+        return True
+
     def fetch_resolve(self, model_card):
 
         """ Returns the fetch method from model card - if not found, then loads default. """
@@ -1290,7 +1357,7 @@ class ModelCatalog:
                                                                model_card["custom_model_files"][0])):
 
                                     # confirmed that custom path and at least model artifact exist
-                                    logger.info(f"update: returning custom model path: "
+                                    logger.info(f"Returning custom model path: "
                                                 f"{model_card['custom_model_repo']} - "
                                                 f"{model_card['custom_model_files']}")
 
@@ -1311,8 +1378,8 @@ class ModelCatalog:
 
         if not model_card:
 
-            logger.error(f"error: ModelCatalog - could not identify model card for "
-                         f"selected model - {selected_model_name}")
+            logger.warning(f"ModelCatalog - could not identify model card for "
+                           f"selected model - {selected_model_name}")
 
             raise ModelNotFoundException(selected_model_name)
 
@@ -1336,14 +1403,12 @@ class ModelCatalog:
         model = HFEmbeddingModel(model, tokenizer, trust_remote_code=trust_remote_code)
         return model
 
-    def load_hf_generative_model(self, model,tokenizer,prompt_wrapper=None,
-                                 instruction_following=False):
+    def load_hf_generative_model(self, model,tokenizer,prompt_wrapper=None):
 
         """ Loads and integrates a Huggingface generative decoder-based 'causal' model with limited options
         to control model preprocessing prompt behavior """
 
-        model = HFGenerativeModel(model, tokenizer, prompt_wrapper=prompt_wrapper,
-                                  instruction_following=instruction_following)
+        model = HFGenerativeModel(model, tokenizer, prompt_wrapper=prompt_wrapper)
 
         return model
 
@@ -1532,6 +1597,7 @@ class ModelCatalog:
         f_out.close()
 
         return fp
+
     def get_benchmark_score(self, model_name):
 
         """ Looks up benchmark score for a model, if available. Returns None if no benchmark available. """
@@ -1622,7 +1688,7 @@ class ModelCatalog:
                 model_card = self.lookup_model_card(tool_name)
                 pull_snapshot_from_hf(model_card, local_model_repo_path, api_key=api_key)
 
-        return 0
+        return True
 
     def list_llm_tools(self):
 
@@ -1752,7 +1818,7 @@ class ModelCatalog:
 
         agent_writer.close()
 
-        return 0
+        return True
 
     def list_function_call_models(self):
 
@@ -1823,7 +1889,7 @@ class ModelCatalog:
                 pt_loader = PyTorchLoader(api_key=api_key, trust_remote_code=True, custom_loader=None)
                 tokenizer = pt_loader.get_tokenizer(hf_tokenizer_name)
             else:
-                raise LLMWareException(message="Exception: could not identify tokenizer to use")
+                raise LLMWareException(message="Could not identify tokenizer to use")
 
             try:
                 # pull bos attributes from tokenizer
@@ -2718,7 +2784,7 @@ class InferenceHistory:
         if isinstance(status, bool):
             cls.save = status
         else:
-            raise LLMWareException(message="Exception: save status must be boolean - True/False")
+            raise LLMWareException(message="Save status must be boolean - True/False")
 
 
 def register(kv_dict):
@@ -2798,6 +2864,7 @@ class BaseModel:
         self.model_class = None
         self.model_category = None
         self.model_card = {}
+        self.model_api_key_name = ""
 
         self.tokenizer = None
 
@@ -2807,9 +2874,18 @@ class BaseModel:
 
         # parameters moved to base model
         self.separator = "\n"
+
+        # deprecated - not used
         self.instruction_following = False
+
         self.prompt_wrapper = None
         self.add_prompt_engineering = True
+
+        self.api_key = ""
+
+        if kwargs:
+            if "api_key" in kwargs:
+                self.api_key = kwargs.get("api_key", "")
 
         # output inference parameters
         for keys in self.base_model_keys:
@@ -2881,19 +2957,18 @@ class BaseModel:
         """ Sets the API key - generally not needed for self-hosted models. """
 
         os.environ[env_var] = api_key
-        logger.info("BaseModel - added and stored api_key in environmental "
-                    "variable- %s", env_var)
+        logger.info(f"BaseModel - added and stored api_key in environmental variable- {env_var}")
 
         return self
 
-    def _get_api_key(self, env_var="USER_MANAGED_API_KEY"):
+    def _get_api_key(self, short_name_of_key):
 
         """ Gets API key from os.environ variable. """
-        self.api_key = os.environ.get(env_var)
+
+        self.api_key = ModelCredentials().get_credential(short_name=short_name_of_key)
 
         if not self.api_key:
-            logger.error("BaseModel - _get_api_key could not successfully "
-                         "retrieve value from: %s ", env_var)
+            logger.warning(f"BaseModel - _get_api_key could not successfully retrieve key - {short_name_of_key}")
 
         return self.api_key
 
@@ -2958,8 +3033,6 @@ class BaseModel:
 
         """ Applies prompt and templating preparation. """
 
-        # adding chat history to inference_dict handler
-
         chat_history = None
         system_instruction = None
 
@@ -2970,14 +3043,10 @@ class BaseModel:
             if "chat_history" in inference_dict:
                 chat_history = inference_dict["chat_history"]
 
-        if self.instruction_following:
-            logger.info(f"BaseModel - prompt_engineer - found deprecated setting - "
-                        f"instruction_following set to True - may cause unpredictable results.")
-
-        # self.instruction_following = False
-
         # if loaded model was not pretrained on instruction_following, then skip any instructions
-        if not self.instruction_following:
+        no_auto_add = True
+
+        if no_auto_add:
 
             if context:
                 output = context + "\n" + query
@@ -3028,6 +3097,49 @@ class BaseModel:
 
         return prompt_engineered
 
+    def prompt_engineer_chatgpt3(self, query, context, inference_dict=None):
+
+        """ Builds prompt in ChatGPT format.  """
+
+        if not self.add_prompt_engineering:
+            if context:
+                selected_prompt = "default_with_context"
+            else:
+                selected_prompt = "default_no_context"
+        else:
+            if context:
+                selected_prompt = "default_with_context"
+            else:
+                selected_prompt = "default_no_context"
+
+            # selected_prompt = self.add_prompt_engineering
+
+        prompt_dict = PromptCatalog().build_core_prompt(prompt_name=selected_prompt,
+                                                        separator=self.separator,
+                                                        query=query, context=context,
+                                                        inference_dict=inference_dict)
+
+        system_message = prompt_dict["prompt_card"]["system_message"]
+        if not system_message:
+            system_message = "You are a helpful assistant."
+
+        # new
+        system_instruction = None
+        if inference_dict:
+            if "system_instruction" in inference_dict:
+                system_instruction = inference_dict["system_instruction"]
+        if not system_instruction:
+            system_instruction = system_message
+
+        core_prompt = prompt_dict["core_prompt"]
+
+        messages = [
+            {"role": "system", "content": system_instruction},
+            {"role": "user", "content": core_prompt}
+        ]
+
+        return messages
+
     def function_call(self, context, function=None, params=None, get_logits=False,
                       temperature=-99, max_output=None):
 
@@ -3073,7 +3185,7 @@ class ONNXGenerativeModel(BaseModel):
      models converted from Pytorch into ONNX for faster inference performance and packaging on Windows platforms
      and x86 architectures. """
 
-    def __init__(self, model_name=None, api_key=None, model_card=None, instruction_following=False, context_window=2048,
+    def __init__(self, model_name=None, api_key=None, model_card=None, context_window=2048,
                  sample=True, max_output=100, temperature=0.3, get_logits=False, api_endpoint=None, **kwargs):
 
         super().__init__()
@@ -3169,23 +3281,16 @@ class ONNXGenerativeModel(BaseModel):
 
             # this can be over-ridden post initiation if needed for custom models
             self.prompt_wrapper = "human_bot"
-            self.instruction_following = False
 
         self.params = None
 
         # set specific parameters associated with custom models
         # note - these two parameters will control how prompts are handled - model-specific
         self.prompt_wrapper = "human_bot"
-        self.instruction_following = instruction_following
 
         if not model_card:
             # safety - empty iterable rather than 'None'
             model_card = {}
-
-        if "instruction_following" in model_card:
-            self.instruction_following = model_card["instruction_following"]
-        else:
-            self.instruction_following = False
 
         if "prompt_wrapper" in model_card:
             self.prompt_wrapper = model_card["prompt_wrapper"]
@@ -3315,28 +3420,6 @@ class ONNXGenerativeModel(BaseModel):
 
         return True
 
-    def set_api_key(self, api_key, env_var="USER_MANAGED_ONNX_API_KEY"):
-
-        """ Sets the API key - generally not needed for ONNX self-hosted models. """
-
-        os.environ[env_var] = api_key
-        logger.info("ONNXGenerativeModel - added and stored ONNX api_key in "
-                    "environmental variable- %s", env_var)
-
-        return self
-
-    def _get_api_key(self, env_var="USER_MANAGED_ONNX_API_KEY"):
-
-        """ Gets API key from os.environ variable. """
-
-        self.api_key = os.environ.get(env_var)
-
-        if not self.api_key:
-            logger.error("ONNXGenerativeModel - _get_api_key could not successfully "
-                         "retrieve value from: %s ", env_var)
-
-        return self.api_key
-
     def token_counter(self, text_sample):
 
         """ Not Used for ONNXGenerativeModel class - Quick approximate token counter -
@@ -3346,60 +3429,6 @@ class ONNXGenerativeModel(BaseModel):
         toks = tokenizer.encode(text_sample).ids
 
         return len(toks)
-
-    def prompt_engineer(self, query, context, inference_dict):
-
-        """ Applies prompt and templating preparation. """
-
-        # if loaded model was not pretrained to require instruction_following, then skip any instructions
-        if not self.instruction_following:
-
-            if context:
-                output = context + "\n" + query
-            else:
-                output = query
-
-            # unlikely that there would be an 'instruct wrapping' on text, but allow for possibility
-            if self.prompt_wrapper:
-                output = PromptCatalog().apply_prompt_wrapper(output, self.prompt_wrapper,
-                                                              instruction=None)
-
-            return output
-
-        # move ahead to add instructions and prompt engineering
-
-        if not self.add_prompt_engineering:
-            if context:
-                selected_prompt = "default_with_context"
-            else:
-                selected_prompt = "default_no_context"
-        else:
-            selected_prompt = self.add_prompt_engineering
-
-        prompt_dict = PromptCatalog().build_core_prompt(prompt_name=selected_prompt,
-                                                        separator=self.separator,
-                                                        query=query,
-                                                        context=context,
-                                                        inference_dict=inference_dict)
-
-        if prompt_dict:
-            prompt_engineered = prompt_dict["core_prompt"]
-        else:
-            # default case
-            prompt_engineered = "Please read the following text: " + context + self.separator
-            prompt_engineered += "Based on this text, please answer the question: " + query + self.separator
-            prompt_engineered += "Please answer the question only with facts provided in the materials.  " \
-                                 "If the question can not be answered in the materials, then please " \
-                                 "respond 'Not Found.'"
-
-        #   final wrapping, based on model-specific instruct training format
-        #   --provides a final 'wrapper' around the core prompt text, based on model expectations
-
-        if self.prompt_wrapper:
-            prompt_engineered = PromptCatalog().apply_prompt_wrapper(prompt_engineered, self.prompt_wrapper,
-                                                                     instruction=None)
-
-        return prompt_engineered
 
     def inference(self, prompt, add_context=None, add_prompt_engineering=None, api_key=None,
                   inference_dict=None):
@@ -3522,9 +3551,6 @@ class ONNXGenerativeModel(BaseModel):
                 self.output_tokens.append(new_token)
 
             output += self.tokenizer_stream.decode(new_token)
-
-            #   add stream on/off options
-            # print(self.tokenizer_stream.decode(new_token), end="", flush=True)
 
             if token_count > self.max_output:
                 break
@@ -3716,9 +3742,6 @@ class ONNXGenerativeModel(BaseModel):
 
             output += self.tokenizer_stream.decode(new_token)
 
-            # add as streaming option to turn on/off
-            # print(self.tokenizer_stream.decode(new_token), end="", flush=True)
-
             if token_count >= self.max_output:
                 break
 
@@ -3904,7 +3927,6 @@ class ONNXGenerativeModel(BaseModel):
 
             yield self.tokenizer_stream.decode(new_token)
 
-        print()
         # del self.generator
         self.generator = None
 
@@ -3983,7 +4005,7 @@ class ONNXGenerativeModel(BaseModel):
                     output["output_tokens"] = []
 
         except:
-            logger.warning("warning: api inference was not successful")
+            logger.warning("API inference was not successful")
             output = {"llm_response": "api-inference-error", "usage": {}}
 
         # output inference parameters
@@ -4086,7 +4108,7 @@ class OVGenerativeModel(BaseModel):
     performance on x86 Intel architectures, including both Intel CPU and GPU.  """
 
     def __init__(self, model=None, tokenizer=None, model_name=None, api_key=None, model_card=None,
-                 prompt_wrapper=None, instruction_following=False, context_window=2048,
+                 prompt_wrapper=None, context_window=2048,
                  sample=False,max_output=100, temperature=0.0,
                  get_logits=False, api_endpoint=None, device="GPU",
                  pipeline="text2text", **kwargs):
@@ -4195,16 +4217,10 @@ class OVGenerativeModel(BaseModel):
         # set specific parameters associated with custom models
         # note - these two parameters will control how prompts are handled - model-specific
         self.prompt_wrapper = prompt_wrapper
-        self.instruction_following = instruction_following
 
         if not model_card:
             # safety - empty iterable rather than 'None'
             model_card = {}
-
-        if "instruction_following" in model_card:
-            self.instruction_following = model_card["instruction_following"]
-        else:
-            self.instruction_following = False
 
         if "prompt_wrapper" in model_card:
             self.prompt_wrapper = model_card["prompt_wrapper"]
@@ -4258,8 +4274,8 @@ class OVGenerativeModel(BaseModel):
             # if not set, then pull the default temperature from the model card
             self.temperature = model_card["temperature"]
         else:
-            # if no guidance from model loading or model card, then set at default of 0.3
-            self.temperature = 0.3
+            # if no guidance from model loading or model card, then set at default of 0.0
+            self.temperature = 0.0
 
         self.add_prompt_engineering = False
         self.add_context = ""
@@ -4388,8 +4404,7 @@ class OVGenerativeModel(BaseModel):
 
             core = openvino.Core()
             gpu_device_name = core.get_property("GPU", "FULL_DEVICE_NAME")
-            logger.info(f"OVGenerativeModel - loading - confirmed GPU device name: "
-                           f"{gpu_device_name}")
+            logger.info(f"OVGenerativeModel - loading - confirmed GPU device name: {gpu_device_name}")
             device = "GPU"
 
         except:
@@ -4398,26 +4413,6 @@ class OVGenerativeModel(BaseModel):
             device = "CPU"
 
         return device
-
-    def set_api_key(self, api_key, env_var="USER_MANAGED_OV_API_KEY"):
-
-        """ Sets the API key - generally not needed for self-hosted OV models. """
-        os.environ[env_var] = api_key
-        logger.info("OVGenerativeModel - added and stored OV api_key in environmental "
-                    "variable- %s", env_var)
-
-        return self
-
-    def _get_api_key(self, env_var="USER_MANAGED_OV_API_KEY"):
-
-        """ Gets API key from os.environ variable. """
-        self.api_key = os.environ.get(env_var)
-
-        if not self.api_key:
-            logger.error("OVGenerativeModel - _get_api_key could not successfully "
-                         "retrieve value from: %s ", env_var)
-
-        return self.api_key
 
     def load_ov_external_tokenizer(self):
 
@@ -4447,8 +4442,7 @@ class OVGenerativeModel(BaseModel):
                 path_to_cache_dir = self.cache_custom
 
             if self.verbose_mode:
-                logger.info(f"OVGenerativeModel - creating pipeline - "
-                            f"{self.device} - {self.cache} - {path_to_cache_dir}")
+                logger.info(f"OVGenerativeModel - creating pipeline - {self.device} - {self.cache} - {path_to_cache_dir}")
 
             try:
 
@@ -4544,60 +4538,6 @@ class OVGenerativeModel(BaseModel):
             toks = 0
 
         return toks
-
-    def prompt_engineer(self, query, context, inference_dict):
-
-        """ Applies prompt and templating preparation. """
-
-        # if loaded model was not pretrained on instruction_following, then skip any instructions
-        if not self.instruction_following:
-
-            if context:
-                output = context + "\n" + query
-            else:
-                output = query
-
-            # unlikely that there would be an 'instruct wrapping' on text, but allow for possibility
-            if self.prompt_wrapper:
-                output = PromptCatalog().apply_prompt_wrapper(output, self.prompt_wrapper,
-                                                              instruction=None)
-
-            return output
-
-        # move ahead to add instructions and prompt engineering
-
-        if not self.add_prompt_engineering:
-            if context:
-                selected_prompt = "default_with_context"
-            else:
-                selected_prompt = "default_no_context"
-        else:
-            selected_prompt = self.add_prompt_engineering
-
-        prompt_dict = PromptCatalog().build_core_prompt(prompt_name=selected_prompt,
-                                                        separator=self.separator,
-                                                        query=query,
-                                                        context=context,
-                                                        inference_dict=inference_dict)
-
-        if prompt_dict:
-            prompt_engineered = prompt_dict["core_prompt"]
-        else:
-            # default case
-            prompt_engineered = "Please read the following text: " + context + self.separator
-            prompt_engineered += "Based on this text, please answer the question: " + query + self.separator
-            prompt_engineered += "Please answer the question only with facts provided in the materials.  " \
-                                 "If the question can not be answered in the materials, then please " \
-                                 "respond 'Not Found.'"
-
-        #   final wrapping, based on model-specific instruct training format
-        #   --provides a final 'wrapper' around the core prompt text, based on model expectations
-
-        if self.prompt_wrapper:
-            prompt_engineered = PromptCatalog().apply_prompt_wrapper(prompt_engineered, self.prompt_wrapper,
-                                                                     instruction=None)
-
-        return prompt_engineered
 
     def _generate_ov_genai(self, prompt, streamer=None):
 
@@ -5225,7 +5165,7 @@ class OVVisionGenerativeModel(BaseModel):
     performance on x86 Intel architectures, including both Intel CPU and GPU.  """
 
     def __init__(self, model=None, tokenizer=None, model_name=None, api_key=None, model_card=None,
-                 prompt_wrapper=None, instruction_following=False, context_window=2048,
+                 prompt_wrapper=None, context_window=2048,
                  sample=False,max_output=100, temperature=0.0,
                  get_logits=False, api_endpoint=None, device="GPU",
                  pipeline="image2text", **kwargs):
@@ -5326,16 +5266,10 @@ class OVVisionGenerativeModel(BaseModel):
         # set specific parameters associated with custom models
         # note - these two parameters will control how prompts are handled - model-specific
         self.prompt_wrapper = prompt_wrapper
-        self.instruction_following = instruction_following
 
         if not model_card:
             # safety - empty iterable rather than 'None'
             model_card = {}
-
-        if "instruction_following" in model_card:
-            self.instruction_following = model_card["instruction_following"]
-        else:
-            self.instruction_following = False
 
         if "prompt_wrapper" in model_card:
             self.prompt_wrapper = model_card["prompt_wrapper"]
@@ -5645,9 +5579,9 @@ class OVVisionGenerativeModel(BaseModel):
 
         return toks
 
-    def prompt_engineer(self, query, context, inference_dict):
-        """ Implemented by openvino_genai module """
-        pass
+    # def prompt_engineer(self, query, context, inference_dict):
+    #    """ Implemented by openvino_genai module """
+    #    pass
 
     def _generate_ov_genai(self, prompt, image=None, streamer=None):
 
@@ -5774,25 +5708,6 @@ class OpenChatModel(BaseModel):
 
         # new post_init check
         self.post_init()
-
-    def set_api_key (self, api_key, env_var="USER_MANAGED_OPEN_CHAT_API_KEY"):
-
-        """ Utility method to set API key if needed. """
-
-        # set api_key
-        os.environ[env_var] = api_key
-        logger.info("update: added and stored OpenChat api_key in environmental variable- %s", env_var)
-
-        return self
-
-    def _get_api_key (self, env_var="USER_MANAGED_OPEN_CHAT_API_KEY"):
-
-        """ Utility method to get API key if needed. """
-
-        #   not expected to use api_key - so may be empty - handled in inference separately
-        self.api_key = os.environ.get(env_var)
-
-        return self.api_key
 
     def token_counter(self, text_sample):
 
@@ -6109,24 +6024,6 @@ class OllamaModel(BaseModel):
 
         self.post_init()
 
-    def set_api_key (self, api_key, env_var="USER_MANAGED_OLLAMA_API_KEY"):
-
-        """ Utility method to store api_key in os.environ variable. """
-
-        # set api_key
-        os.environ[env_var] = api_key
-        logger.info("update: added and stored Ollama api_key in environmental variable- %s", env_var)
-
-        return self
-
-    def _get_api_key (self, env_var="USER_MANAGED_OLLAMA_API_KEY"):
-
-        """ Utility method to get api_key from os.environ variable. """
-
-        self.api_key = os.environ.get(env_var)
-
-        return self.api_key
-
     def token_counter(self, text_sample):
 
         """ Uses default GPT2 tokenizer for fast, approximate token count, if needed. """
@@ -6175,7 +6072,7 @@ class OllamaModel(BaseModel):
 
         response = requests.get(self.uri+"tags")
 
-        logger.info("update: OllamaModel - discover_models - %s ", response.text)
+        logger.info(f"OllamaModel - discover_models - {response.text}")
 
         output = json.loads(response.text)
 
@@ -6228,7 +6125,7 @@ class OllamaModel(BaseModel):
                                          json={"model": self.model_name,
                                                "messages": messages, "stream": self.stream_mode})
 
-                logger.info("update: OllamaModel response - chat - %s ", response.text)
+                logger.info(f"OllamaModel response - chat - {response.text}")
 
                 output = json.loads(response.text)
 
@@ -6325,6 +6222,8 @@ class OpenAIGenModel(BaseModel):
 
         self.model_class = "OpenAIGenModel"
         self.model_category = "generative"
+        self.model_api_key_name = "OPENAI_KEY"
+
         self.llm_response = None
         self.usage = None
         self.logits = None
@@ -6364,89 +6263,6 @@ class OpenAIGenModel(BaseModel):
             self.model_card = {}
 
         self.post_init()
-
-    def set_api_key (self, api_key, env_var="OPENAI_API_KEY"):
-
-        """ Utility method to set the API key in os.environ variable. """
-
-        # set api_key
-        os.environ[env_var] = api_key
-        logger.info(f"OpenAIGenModel - added and stored OpenAI api_key in environmental variable- {env_var}")
-
-        return self
-
-    def _get_api_key (self, env_var="OPENAI_API_KEY"):
-
-        """ Utility method to get the API key from os.environ variable. """
-
-        self.api_key = os.environ.get(env_var)
-
-        if not self.api_key:
-            logger.error(f"OpenAIGenModel - _get_api_key could not successfully retrieve "
-                         f"value from: {env_var}")
-
-        return self.api_key
-
-    def token_counter(self, text_sample):
-
-        """ Fast, approximate token counting using GPT2 tokenizer. """
-
-        tokenizer = Utilities().get_default_tokenizer()
-        toks = tokenizer.encode(text_sample).ids
-
-        return len(toks)
-
-    def prompt_engineer_chatgpt3(self, query, context, inference_dict=None):
-
-        """ Builds prompt in ChatGPT format.  """
-
-        if not self.add_prompt_engineering:
-            if context:
-                selected_prompt = "default_with_context"
-            else:
-                selected_prompt = "default_no_context"
-        else:
-            selected_prompt = self.add_prompt_engineering
-
-        prompt_dict = PromptCatalog().build_core_prompt(prompt_name=selected_prompt,
-                                                        separator=self.separator,
-                                                        query=query, context=context,
-                                                        inference_dict=inference_dict)
-
-        system_message = prompt_dict["prompt_card"]["system_message"]
-        if not system_message:
-            system_message = "You are a helpful assistant."
-
-        core_prompt = prompt_dict["core_prompt"]
-
-        messages = [
-            {"role": "system", "content": system_message},
-            {"role": "user", "content": core_prompt}
-            ]
-
-        return messages
-
-    def prompt_engineer (self, query, context, inference_dict=None):
-
-        """ Builds Prompt in traditional 'completion' style. """
-
-        if not self.add_prompt_engineering:
-            if context:
-                selected_prompt = "default_with_context"
-            else:
-                selected_prompt = "default_no_context"
-
-        else:
-            selected_prompt = self.add_prompt_engineering
-
-        prompt_dict = PromptCatalog().build_core_prompt(prompt_name=selected_prompt,
-                                                        separator=self.separator,
-                                                        query=query, context=context,
-                                                        inference_dict=inference_dict)
-
-        core_prompt = prompt_dict["core_prompt"]
-
-        return core_prompt
 
     def inference(self, prompt, add_context=None, add_prompt_engineering=None, inference_dict=None,
                   api_key=None):
@@ -6488,11 +6304,11 @@ class OpenAIGenModel(BaseModel):
 
         if not self.api_key:
             if not azure_client:
-                self.api_key = self._get_api_key()
+                self.api_key = self._get_api_key(self.model_api_key_name)
 
         if not self.api_key and not azure_client:
             raise LLMWareException(message="OpenAIGenModel: no api_key found for OpenAI. This can be set as "
-                                           "an environment variable with: os.environ['OPENAI_API_KEY'] = '...'")
+                                           "an environment variable with: os.environ['OPENAI_KEY'] = '...'")
 
         #   call to preview hook (not implemented by default)
         self.preview()
@@ -6510,102 +6326,32 @@ class OpenAIGenModel(BaseModel):
 
         try:
 
-            if self.model_name in ["gpt-4o", "o4-mini"]:
+            messages = self.prompt_engineer_chatgpt3(prompt_enriched, self.add_context, inference_dict)
 
-                # PATH #1 - the new 'responses' endpoint
-
-                messages = self.prompt_engineer_chatgpt3(prompt_enriched, self.add_context, inference_dict)
-
-                # updated OpenAI client to >v1.0 API - create client, and returns pydantic objects
-
-                if not azure_client:
-                    client = OpenAI(api_key=self.api_key)
-                    model_name = self.model_name
-                else:
-                    logger.debug("OpenAIGenModel - applying custom OpenAI client from OpenAIConfig")
-
-                    client = azure_client
-
-                    # adapt model name for azure, e.g., replace(".", "")
-                    model_name = OpenAIConfig().get_azure_model_name(self.model_name)
-
-                response = client.responses.create(model=model_name,input=messages,)
-
-                text_out = response.output_text
-
-                usage = {"input": response.usage.input_tokens,
-                         "output": response.usage.output_tokens,
-                         "total": response.usage.total_tokens,
-                         "metric": "tokens",
-                         "processing_time": time.time() - time_start}
-
-            elif self.model_name in ["gpt-5.2-pro", "gpt-5.2", "gpt-5-mini", "gpt-5-nano", "gpt-4.1"]:
-
-                # PATH #2 - 'main' chatgpt-style chat completions endpoint
-
-                messages = self.prompt_engineer_chatgpt3(prompt_enriched, self.add_context, inference_dict)
-
-                # updated OpenAI client to >v1.0 API - create client, and returns pydantic objects
-
-                if not azure_client:
-                    client = OpenAI(api_key=self.api_key)
-                    model_name = self.model_name
-
-                else:
-
-                    logger.debug("OpenAIGenModel - applying custom OpenAI client from OpenAIConfig")
-
-                    client = azure_client
-
-                    # adapt model name for azure, e.g., replace(".", "")
-                    model_name = OpenAIConfig().get_azure_model_name(self.model_name)
-
-                # note: max_tokens deprecated for max_output_tokens -> but not supported for 'o' models
-
-                response = client.chat.completions.create(model=model_name, messages=messages)
-
-                text_out = response.choices[0].message.content
-
-                usage = {"input": response.usage.prompt_tokens,
-                         "output": response.usage.completion_tokens,
-                         "total": response.usage.total_tokens,
-                         "metric": "tokens",
-                         "processing_time": time.time() - time_start}
+            if not azure_client:
+                client = OpenAI(api_key=self.api_key)
+                model_name = self.model_name
 
             else:
 
-                # PATH #3 - openai traditional 'instruct gpt' completion models
+                logger.debug("OpenAIGenModel - applying custom OpenAI client from OpenAIConfig")
 
-                prompt_enriched = self.prompt_engineer(prompt_enriched, self.add_context, inference_dict=inference_dict)
+                client = azure_client
 
-                prompt_final = prompt_enriched
+                # adapt model name for azure, e.g., replace(".", "")
+                model_name = OpenAIConfig().get_azure_model_name(self.model_name)
 
-                text_prompt = prompt_final + self.separator
+            # note: max_tokens deprecated for max_output_tokens -> but not supported for 'o' models
 
-                azure_client = OpenAIConfig().get_azure_client()
+            response = client.chat.completions.create(model=model_name, messages=messages)
 
-                if not azure_client:
-                    client = OpenAI(api_key=self.api_key)
-                    model_name = self.model_name
-                else:
+            text_out = response.choices[0].message.content
 
-                    logger.debug("OpenAIGenModel - applying custom OpenAI client from OpenAIConfig")
-
-                    client = azure_client
-                    # adapt model name for azure, e.g., replace(".", "")
-                    model_name = OpenAIConfig().get_azure_model_name(self.model_name)
-
-                response = client.completions.create(model=model_name, prompt=text_prompt,
-                                                     temperature=self.temperature,
-                                                     max_tokens=self.target_requested_output_tokens)
-
-                text_out = response.choices[0].text
-
-                usage = {"input": response.usage.prompt_tokens,
-                         "output": response.usage.completion_tokens,
-                         "total": response.usage.total_tokens,
-                         "metric": "tokens",
-                         "processing_time": time.time() - time_start}
+            usage = {"input": response.usage.prompt_tokens,
+                     "output": response.usage.completion_tokens,
+                     "total": response.usage.total_tokens,
+                     "metric": "tokens",
+                     "processing_time": time.time() - time_start}
 
         except Exception as e:
             # catch error
@@ -6671,11 +6417,11 @@ class OpenAIGenModel(BaseModel):
 
         if not self.api_key:
             if not azure_client:
-                self.api_key = self._get_api_key()
+                self.api_key = self._get_api_key(self.model_api_key_name)
 
         if not self.api_key and not azure_client:
             raise LLMWareException(message="OpenAIGenModel: no api_key found for OpenAI. This can be set as "
-                                           "an environment variable with: os.environ['OPENAI_API_KEY'] = '...'")
+                                           "an environment variable with: os.environ['OPENAI_KEY'] = '...'")
 
         #   call to preview hook (not implemented by default)
         self.preview()
@@ -6693,98 +6439,42 @@ class OpenAIGenModel(BaseModel):
 
         try:
 
-            if self.model_name in ["o1-pro", "o3-mini"]:
+            messages = self.prompt_engineer_chatgpt3(prompt_enriched, self.add_context, inference_dict)
 
-                # PATH #1 - the new 'responses' endpoint -> streaming not implemented yet
-
-                raise LLMWareException(message=f"Responses API streaming not implemented for this model.  To use "
-                                               f"{self.model_name}, please use the .inference method")
-
-            elif self.model_name in ["gpt-5.2-pro", "gpt-5.2", "gpt-5-mini", "gpt-5-nano", "gpt-4.1"]:
-
-                messages = self.prompt_engineer_chatgpt3(prompt_enriched, self.add_context, inference_dict)
-
-                # updated OpenAI client to >v1.0 API - create client, and returns pydantic objects
-
-                if not azure_client:
-                    client = OpenAI(api_key=self.api_key)
-                    model_name = self.model_name
-
-                else:
-
-                    logger.debug("OpenAIGenModel - applying custom OpenAI client from OpenAIConfig.")
-
-                    client = azure_client
-
-                    # adapt model name for azure, e.g., replace(".", "")
-                    model_name = OpenAIConfig().get_azure_model_name(self.model_name)
-
-                text_out = ""
-                prompt_tokens = 0
-                completion_tokens = 0
-                total_tokens = 0
-
-                stream_response = client.chat.completions.create(model=model_name,messages=messages,
-                                                                 # max_tokens=self.target_requested_output_tokens,
-                                                                 stream=True)
-
-                # implement streaming generator to yield chunk of tokens
-                for chunk in stream_response:
-                    if len(chunk.choices) > 0:
-                        token = chunk.choices[0].delta.content or ""
-                        text_out += token
-                        yield token
-
-                usage = {"input": prompt_tokens,
-                         "output": completion_tokens,
-                         "total": prompt_tokens + completion_tokens,
-                         "metric": "tokens",
-                         "processing_time": time.time() - time_start}
+            if not azure_client:
+                client = OpenAI(api_key=self.api_key)
+                model_name = self.model_name
 
             else:
-                # openai traditional 'instruct gpt' completion models
 
-                prompt_enriched = self.prompt_engineer(prompt_enriched, self.add_context, inference_dict=inference_dict)
+                logger.debug("OpenAIGenModel - applying custom OpenAI client from OpenAIConfig.")
 
-                prompt_final = prompt_enriched
+                client = azure_client
 
-                text_prompt = prompt_final + self.separator
+                # adapt model name for azure, e.g., replace(".", "")
+                model_name = OpenAIConfig().get_azure_model_name(self.model_name)
 
-                azure_client = OpenAIConfig().get_azure_client()
+            text_out = ""
+            prompt_tokens = 0
+            completion_tokens = 0
+            total_tokens = 0
 
-                if not azure_client:
-                    client = OpenAI(api_key=self.api_key)
-                    model_name = self.model_name
+            stream_response = client.chat.completions.create(model=model_name,messages=messages,
+                                                             stream=True,
+                                                             stream_options={"include_usage": True})
 
-                else:
+            # implement streaming generator to yield chunk of tokens
+            for chunk in stream_response:
+                if len(chunk.choices) > 0:
+                    token = chunk.choices[0].delta.content or ""
+                    text_out += token
+                    yield token
 
-                    logger.debug("OpenAIGenModel - applying custom OpenAI client from OpenAIConfig.")
-
-                    client = azure_client
-                    model_name = OpenAIConfig().get_azure_model_name(self.model_name)
-
-                text_out = ""
-                prompt_tokens = 0
-                completion_tokens = 0
-                total_tokens = 0
-
-                stream_response = client.completions.create(model=model_name, prompt=text_prompt,
-                                                            temperature=self.temperature,
-                                                            max_tokens=self.target_requested_output_tokens,
-                                                            stream=True)
-
-                # implement streaming generator to yield chunk of tokens
-                for chunk in stream_response:
-                    if len(chunk.choices) > 0:
-                        token = chunk.choices[0].delta.content or ""
-                        text_out += token
-                        yield token
-
-                usage = {"input": prompt_tokens,
-                         "output": completion_tokens,
-                         "total": prompt_tokens + completion_tokens,
-                         "metric": "tokens",
-                         "processing_time": time.time() - time_start}
+            usage = {"input": prompt_tokens,
+                     "output": completion_tokens,
+                     "total": prompt_tokens + completion_tokens,
+                     "metric": "tokens",
+                     "processing_time": time.time() - time_start}
 
         except Exception as e:
             # catch error
@@ -6819,6 +6509,8 @@ class ClaudeModel(BaseModel):
 
         self.model_class = "ClaudeModel"
         self.model_category = "generative"
+        self.model_api_key_name = "ANTHROPIC_KEY"
+
         self.llm_response = None
         self.usage = None
         self.logits = None
@@ -6851,7 +6543,6 @@ class ClaudeModel(BaseModel):
         self.add_prompt_engineering = False
         self.add_context = ""
         self.prompt = ""
-        self.instruction_following = False
         self.prompt_wrapper = None
 
         if "model_card" in kwargs:
@@ -6860,96 +6551,6 @@ class ClaudeModel(BaseModel):
             self.model_card = {}
 
         self.post_init()
-
-    def set_api_key(self, api_key, env_var="ANTHROPIC_API_KEY"):
-
-        """ Utility method to set the API key in os.environ variable. """
-
-        os.environ[env_var] = api_key
-        logger.info(f"ClaudeModel - added and stored ANTHROPIC api_key in environmental variable- {env_var}")
-
-        return self
-
-    def _get_api_key(self, env_var="ANTHROPIC_API_KEY"):
-
-        """ Utility method to get api_key from os.environ variable. """
-
-        self.api_key = os.environ.get(env_var)
-
-        if not self.api_key:
-            logger.error(f"ClaudeModel - _get_api_key could not successfully retrieve value from: {env_var}")
-
-        return self.api_key
-
-    def token_counter(self, text_sample):
-
-        """ Gets GPT2 tokenizer for fast approximate token counting. """
-
-        tokenizer = Utilities().get_default_tokenizer()
-        toks = tokenizer.encode(text_sample).ids
-        return len(toks)
-
-    def prompt_engineer(self, query, context, inference_dict=None):
-
-        self.instruction_following = False
-        self.prompt_wrapper = False
-
-        # new
-        system_instruction = None
-        if inference_dict:
-            if "system_instruction" in inference_dict:
-                system_instruction = inference_dict["system_instruction"]
-        # end - new
-
-        # if loaded model was not pretrained on instruction_following, then skip any instructions
-        if not self.instruction_following:
-
-            if context:
-                output = context + "\n" + query
-            else:
-                output = query
-
-            # unlikely that there would be an 'instruct wrapping' on text, but allow for possibility
-            if self.prompt_wrapper:
-                output = PromptCatalog().apply_prompt_wrapper(output, self.prompt_wrapper,
-                                                              instruction=system_instruction)
-
-            return output
-
-        # move ahead to add instructions and prompt engineering
-
-        if not self.add_prompt_engineering:
-            if context:
-                selected_prompt = "default_with_context"
-            else:
-                selected_prompt = "default_no_context"
-        else:
-            selected_prompt = self.add_prompt_engineering
-
-        prompt_dict = PromptCatalog().build_core_prompt(prompt_name=selected_prompt,
-                                                        separator=self.separator,
-                                                        query=query,
-                                                        context=context,
-                                                        inference_dict=inference_dict)
-
-        if prompt_dict:
-            prompt_engineered = prompt_dict["core_prompt"]
-        else:
-            # default case
-            prompt_engineered = "Please read the following text: " + context + self.separator
-            prompt_engineered += "Based on this text, please answer the question: " + query + self.separator
-            prompt_engineered += "Please answer the question only with facts provided in the materials.  " \
-                                 "If the question can not be answered in the materials, then please " \
-                                 "respond 'Not Found.'"
-
-        #   final wrapping, based on model-specific instruct training format
-        #   --provides a final 'wrapper' around the core prompt text, based on model expectations
-
-        if self.prompt_wrapper:
-            prompt_engineered = PromptCatalog().apply_prompt_wrapper(prompt_engineered, self.prompt_wrapper,
-                                                                     instruction=None)
-
-        return prompt_engineered
 
     def inference(self, prompt, add_context=None, add_prompt_engineering=None, inference_dict=None,
                   api_key=None):
@@ -6979,11 +6580,11 @@ class ClaudeModel(BaseModel):
             self.api_key = api_key
 
         if not self.api_key:
-            self.api_key = self._get_api_key()
+            self.api_key = self._get_api_key(self.model_api_key_name)
 
         if not self.api_key:
             raise LLMWareException(message=f"ClaudeModel - no api key found - you can set with: "
-                                           f"os.environ['ANTHROPIC_API_KEY'] = '...'")
+                                           f"os.environ['ANTHROPIC_KEY'] = '...'")
 
         #   call to preview hook (not implemented by default)
         self.preview()
@@ -7064,7 +6665,7 @@ class ClaudeModel(BaseModel):
             self.api_key = api_key
 
         if not self.api_key:
-            self.api_key = self._get_api_key()
+            self.api_key = self._get_api_key(self.model_api_key_name)
 
         if not self.api_key:
             raise LLMWareException(message=f"ClaudeModel - no api key found - you can set with: "
@@ -7087,16 +6688,18 @@ class ClaudeModel(BaseModel):
         try:
 
             # use messages API
-            message = client.messages.create(model=self.model_name, max_tokens=self.target_requested_output_tokens,
-                                             messages=[{"role": "user", "content": prompt_enriched}])
+            # message = client.messages.create(model=self.model_name, max_tokens=self.target_requested_output_tokens,
+            #                                 messages=[{"role": "user", "content": prompt_enriched}])
 
-            text_out = message.content[0].text
-            input_count = message.usage.input_tokens
-            output_count = message.usage.output_tokens
+            # text_out = message.content[0].text
+            # input_count = message.usage.input_tokens
+            # output_count = message.usage.output_tokens
 
             text_out = ""
             prompt_tokens = 0
             completion_tokens = 0
+            input_count = 0
+            output_count = 0
 
             with client.messages.stream(
                 max_tokens=self.target_requested_output_tokens,
@@ -7104,7 +6707,6 @@ class ClaudeModel(BaseModel):
                 model=self.model_name) as stream:
 
                 for text in stream.text_stream:
-                    # print(text, end="", flush=True)
                     text_out += text
                     yield text
 
@@ -7147,6 +6749,8 @@ class GoogleGeminiModel(BaseModel):
 
         self.model_class = "GoogleGeminiModel"
         self.model_category = "generative"
+        self.model_api_key_name = "GOOGLE_GEMINI_KEY"
+
         self.llm_response = None
         self.usage = None
         self.logits = None
@@ -7179,92 +6783,9 @@ class GoogleGeminiModel(BaseModel):
         self.add_prompt_engineering = False
         self.add_context = ""
         self.prompt = ""
-        self.instruction_following = False
         self.prompt_wrapper = None
 
         self.post_init()
-
-    def set_api_key(self, api_key, env_var="GEMINI_API_KEY"):
-
-        """ Utility method to set the API key in os.environ variable. """
-
-        os.environ[env_var] = api_key
-        logger.info(f"GoogleGeminiModel - added and stored GOOGLE GEMINI api_key in "
-                    f"environmental variable - {env_var}")
-
-        return self
-
-    def _get_api_key(self, env_var="GEMINI_API_KEY"):
-
-        """ Utility method to get api_key from os.environ variable. """
-
-        self.api_key = os.environ.get(env_var)
-
-        if not self.api_key:
-            logger.error(f"GoogleGeminiModel - _get_api_key could not successfully "
-                         f"retrieve value from: {env_var}")
-
-        return self.api_key
-
-    def prompt_engineer(self, query, context, inference_dict=None):
-
-        self.instruction_following = False
-        self.prompt_wrapper = False
-
-        system_instruction = None
-        if inference_dict:
-            if "system_instruction" in inference_dict:
-                system_instruction = inference_dict["system_instruction"]
-
-        # if loaded model was not pretrained on instruction_following, then skip any instructions
-        if not self.instruction_following:
-
-            if context:
-                output = context + "\n" + query
-            else:
-                output = query
-
-            # unlikely that there would be an 'instruct wrapping' on text, but allow for possibility
-            if self.prompt_wrapper:
-                output = PromptCatalog().apply_prompt_wrapper(output, self.prompt_wrapper,
-                                                              instruction=system_instruction)
-
-            return output
-
-        # move ahead to add instructions and prompt engineering
-
-        if not self.add_prompt_engineering:
-            if context:
-                selected_prompt = "default_with_context"
-            else:
-                selected_prompt = "default_no_context"
-        else:
-            selected_prompt = self.add_prompt_engineering
-
-        prompt_dict = PromptCatalog().build_core_prompt(prompt_name=selected_prompt,
-                                                        separator=self.separator,
-                                                        query=query,
-                                                        context=context,
-                                                        inference_dict=inference_dict)
-
-        if prompt_dict:
-            prompt_engineered = prompt_dict["core_prompt"]
-        else:
-            # default case
-            prompt_engineered = "Please read the following text: " + context + self.separator
-            prompt_engineered += "Based on this text, please answer the question: " + query + self.separator
-            prompt_engineered += "Please answer the question only with facts provided in the materials.  " \
-                                 "If the question can not be answered in the materials, then please " \
-                                 "respond 'Not Found.'"
-
-        #   final wrapping, based on model-specific instruct training format
-        #   --provides a final 'wrapper' around the core prompt text, based on model expectations
-
-        if self.prompt_wrapper:
-            prompt_engineered = PromptCatalog().apply_prompt_wrapper(prompt_engineered, self.prompt_wrapper,
-                                                                     instruction=None)
-
-        return prompt_engineered
 
     def inference(self, prompt, add_context=None, add_prompt_engineering=None, inference_dict=None,
                   api_key=None):
@@ -7294,11 +6815,11 @@ class GoogleGeminiModel(BaseModel):
             self.api_key = api_key
 
         if not self.api_key:
-            self.api_key = self._get_api_key()
+            self.api_key = self._get_api_key(self.model_api_key_name)
 
         if not self.api_key:
             logger.warning("GoogleGeminiModel - inference - invoking "
-                           "Google Gemini Generative model with no api_key")
+                           "Google Gemini Generative model with no api key")
             return False
 
         #   call to preview hook (not implemented by default)
@@ -7309,7 +6830,7 @@ class GoogleGeminiModel(BaseModel):
             from google.genai import types
 
         except ImportError:
-            raise DependencyNotInstalledException("google")
+            raise DependencyNotInstalledException("google_genai")
 
         client = genai.Client(
             api_key=self.api_key,
@@ -7365,7 +6886,7 @@ class GoogleGeminiModel(BaseModel):
             from google.genai import types
 
         except ImportError:
-            raise DependencyNotInstalledException("google")
+            raise DependencyNotInstalledException("google_genai")
 
         img = open(image_fp, "rb").read()
         ext = image_fp.split(".")[-1]
@@ -7408,11 +6929,11 @@ class GoogleGeminiModel(BaseModel):
             self.api_key = api_key
 
         if not self.api_key:
-            self.api_key = self._get_api_key()
+            self.api_key = self._get_api_key(self.model_api_key_name)
 
         if not self.api_key:
             raise LLMWareException("GoogleGeminiModel - no api_key found - you can set with: "
-                                   "os.environ['GEMINI_API_KEY'] = '...'")
+                                   "os.environ['GOOGLE_GEMINI_KEY'] = '...'")
 
         #   call to preview hook (not implemented by default)
         self.preview()
@@ -7422,7 +6943,7 @@ class GoogleGeminiModel(BaseModel):
             from google.genai import types
 
         except ImportError:
-            raise DependencyNotInstalledException("google")
+            raise DependencyNotInstalledException("google_genai")
 
         client = genai.Client(
             api_key=self.api_key,
@@ -7497,7 +7018,7 @@ class ONNXQNNGenerativeModel(BaseModel):
     """
 
     def __init__(self, model_name=None, api_key=None, model_card=None,
-                 prompt_wrapper=None, instruction_following=False, context_window=2048,
+                 prompt_wrapper=None, context_window=2048,
                  use_gpu_if_available=True, trust_remote_code=True, sample=True, max_output=100, temperature=0.3,
                  get_logits=False, api_endpoint=None, **kwargs):
 
@@ -7569,24 +7090,16 @@ class ONNXQNNGenerativeModel(BaseModel):
             # set to defaults for HF models in Model Catalog
             # this can be over-ridden post initiation if needed for custom models
             self.prompt_wrapper = "human_bot"
-            self.instruction_following = False
 
         self.params = None
 
         # set specific parameters associated with custom models
         # note - these two parameters will control how prompts are handled - model-specific
         self.prompt_wrapper = "human_bot"
-        self.instruction_following = instruction_following
 
         if not model_card:
             # safety - empty iterable rather than 'None'
             model_card = []
-
-        # deprecated attribute - will be removed in future releases
-        if "instruction_following" in model_card:
-            self.instruction_following = model_card["instruction_following"]
-        else:
-            self.instruction_following = False
 
         if "prompt_wrapper" in model_card:
             self.prompt_wrapper = model_card["prompt_wrapper"]
@@ -7737,14 +7250,6 @@ class ONNXQNNGenerativeModel(BaseModel):
 
     def unload_model(self):
         """ Not implemented. """
-        return True
-
-    def set_api_key(self, api_key, env_var=""):
-        """ Not implemented for ONNXQNNGenerativeModel """
-        return True
-
-    def _get_api_key(self, env_var=""):
-        """ Not implemented for ONNXQNNGenerativeModel """
         return True
 
     def inference(self, prompt, add_context=None, add_prompt_engineering=None, api_key=None,
@@ -8056,23 +7561,6 @@ class LLMWareModel(BaseModel):
 
         self.post_init()
 
-    def set_api_key(self, api_key, env_var="USER_MANAGED_LLMWARE_GPT_API_KEY"):
-
-        """ Utility method to set the API key in os.environ variable. """
-
-        os.environ[env_var] = api_key
-        logger.info("update: added and stored READ_GPT api_key in environmental variable- %s", env_var)
-
-        return self
-
-    def _get_api_key(self, env_var="USER_MANAGED_LLMWARE_GPT_API_KEY"):
-
-        """ Utility method to get api_key from os.environ variable. """
-
-        self.api_key = os.environ.get(env_var)
-
-        return self.api_key
-
     def token_counter(self, text_sample):
 
         """ Gets GPT2 tokenizer for fast approximate token counting. """
@@ -8162,7 +7650,7 @@ class LLMWareModel(BaseModel):
             self.api_key = api_key
 
         if not self.api_key:
-            self.api_key = self._get_api_key()
+            self.api_key = self._get_api_key("llmware")
 
         params = {"context": self.add_context,
                   "question": self.prompt,
@@ -8214,6 +7702,7 @@ class OpenAIEmbeddingModel(BaseModel):
 
         self.model_class = "OpenAIEmbeddingModel"
         self.model_category = "embedding"
+        self.model_api_key_name = "OPENAI_KEY"
 
         # must have elements for embedding model
         self.model_name = model_name
@@ -8247,22 +7736,6 @@ class OpenAIEmbeddingModel(BaseModel):
 
         self.post_init()
 
-    def set_api_key(self, api_key,env_var="USER_MANAGED_OPENAI_API_KEY"):
-
-        """ Utility method to set the API key in os.environ variable. """
-
-        os.environ[env_var] = api_key
-        logger.info("update: added and stored OpenAI api_key in environmental variable- %s", env_var)
-
-        return self
-
-    def _get_api_key(self, env_var="USER_MANAGED_OPENAI_API_KEY"):
-
-        """ Utility method to get api_key from os.environ variable. """
-
-        self.api_key = os.environ.get(env_var)
-        return self.api_key
-
     def get_tokenizer(self):
         self.tokenizer = Utilities().get_default_tokenizer()
         return self.tokenizer
@@ -8284,10 +7757,10 @@ class OpenAIEmbeddingModel(BaseModel):
             self.api_key = api_key
 
         if not self.api_key:
-            self.api_key = self._get_api_key()
+            self.api_key = self._get_api_key(self.model_api_key_name)
 
         if not self.api_key:
-            logger.error("error: invoking OpenAI Embedding model with no api_key")
+            logger.error("OpenAIEmbeddingModel - invoking OpenAI Embedding model with no api_key")
 
         # need to prepare for batches
         if isinstance(self.text_sample, list):
@@ -8326,7 +7799,7 @@ class OpenAIEmbeddingModel(BaseModel):
                 else:
                     display_sample = sample
 
-                logger.warning(f"warning: OpenAI Embedding - input sample len - {tok_len} > context_window size "
+                logger.warning(f"OpenAI Embedding - input sample len - {tok_len} > context_window size "
                                 f"\ninput_sample - {display_sample} "
                                 f"\n\nSample is being truncated.")
 
@@ -8347,7 +7820,7 @@ class OpenAIEmbeddingModel(BaseModel):
 
         else:
 
-            logger.info("update: applying custom OpenAI client from OpenAIConfig")
+            logger.info("OpenAIEmbeddingModel - applying custom OpenAI client from OpenAIConfig")
 
             client = azure_client
 
@@ -8376,6 +7849,7 @@ class HFReRankerModel(BaseModel):
 
         self.model_class = "HFReRankerModel"
         self.model_category = "reranker"
+        self.model_api_key_name = "HF_KEY"
 
         # pull in expected hf input
         self.model_name = model_name
@@ -8402,7 +7876,7 @@ class HFReRankerModel(BaseModel):
         global GLOBAL_TORCH_IMPORT
         if not GLOBAL_TORCH_IMPORT:
 
-            logger.debug("update: ModelCatalog - HFReRankerModel - local dynamic load of torch here")
+            logger.debug("HFReRankerModel - local dynamic load of torch here")
             if util.find_spec("torch"):
 
                 try:
@@ -8410,10 +7884,10 @@ class HFReRankerModel(BaseModel):
                     torch = importlib.import_module("torch")
                     GLOBAL_TORCH_IMPORT = True
                 except:
-                    raise LLMWareException(message="Exception: could not load torch module.")
+                    raise LLMWareException(message="HFReRankerModel - could not load torch module.")
 
             else:
-                raise LLMWareException(message="Exception: need to import torch to use this class.")
+                raise LLMWareException(message="HFReRankerModel - need to import torch to use this class.")
 
         # end dynamic import here
 
@@ -8489,32 +7963,6 @@ class HFReRankerModel(BaseModel):
 
         self.post_init()
 
-    def set_api_key(self, api_key, env_var="USER_MANAGED_HF_API_KEY"):
-
-        """ Sets the API key - generally not needed for public HF repositories. """
-
-        os.environ[env_var] = api_key
-        logger.info("update: added and stored HF api_key in environmental variable- %s", env_var)
-
-        return self
-
-    def _get_api_key(self, env_var="USER_MANAGED_HF_API_KEY"):
-
-        """ Gets API key from os.environ variable. """
-
-        self.api_key = os.environ.get(env_var)
-
-        if not self.api_key:
-            logger.error("error: _get_api_key could not successfully retrieve value from: %s ", env_var)
-
-        return self.api_key
-
-    def token_counter(self, text_sample):
-
-        """ Counts tokens in text sample. Not currently implemented. """
-
-        return -1
-
     def inference (self, query, text_results, api_key=None, top_n=20, relevance_threshold=None, min_return=3):
 
         """ Executes reranking inference. """
@@ -8573,6 +8021,7 @@ class HFEmbeddingModel(BaseModel):
 
         self.model_class = "HFEmbeddingModel"
         self.model_category = "embedding"
+        self.model_api_key_name = "HF_KEY"
 
         # pull in expected hf input
         self.model_name = model_name
@@ -8599,7 +8048,7 @@ class HFEmbeddingModel(BaseModel):
         global GLOBAL_TORCH_IMPORT
         if not GLOBAL_TORCH_IMPORT:
 
-            logger.debug("update: ModelCatalog - HFEmbeddingModel - local dynamic load of torch here")
+            logger.debug("HFEmbeddingModel - local dynamic load of torch here")
             if util.find_spec("torch"):
 
                 try:
@@ -8607,10 +8056,10 @@ class HFEmbeddingModel(BaseModel):
                     torch = importlib.import_module("torch")
                     GLOBAL_TORCH_IMPORT = True
                 except:
-                    raise LLMWareException(message="Exception: could not load torch module.")
+                    raise LLMWareException(message="HFEmbeddingModel - could not load torch module.")
 
             else:
-                raise LLMWareException(message="Exception: need to import torch to use this class.")
+                raise LLMWareException(message="HFEmbeddingModel - need to import torch to use this class.")
 
         # end dynamic import here
 
@@ -8685,26 +8134,6 @@ class HFEmbeddingModel(BaseModel):
 
         self.post_init()
 
-    def set_api_key(self, api_key, env_var="USER_MANAGED_HF_API_KEY"):
-
-        """ Sets the API key - generally not needed for public HF repositories. """
-
-        os.environ[env_var] = api_key
-        logger.info("update: added and stored HF api_key in environmental variable- %s", env_var)
-
-        return self
-
-    def _get_api_key(self, env_var="USER_MANAGED_HF_API_KEY"):
-
-        """ Gets API key from os.environ variable. """
-
-        self.api_key = os.environ.get(env_var)
-
-        if not self.api_key:
-            logger.error("error: _get_api_key could not successfully retrieve value from: %s ", env_var)
-
-        return self.api_key
-
     def token_counter(self, text_sample):
 
         """ Counts tokens in text sample. """
@@ -8767,7 +8196,7 @@ class HFGenerativeModel(BaseModel):
     #       2.  passing a model_name only, which will then create the model and tokenizer
 
     def __init__(self, model=None, tokenizer=None, model_name=None, api_key=None, model_card=None,
-                 prompt_wrapper=None, instruction_following=False, context_window=2048,
+                 prompt_wrapper=None, context_window=2048,
                  use_gpu_if_available=True, trust_remote_code=True, sample=True,max_output=100, temperature=0.3,
                  get_logits=False, api_endpoint=None, **kwargs):
 
@@ -8775,6 +8204,7 @@ class HFGenerativeModel(BaseModel):
 
         self.model_class = "HFGenerativeModel"
         self.model_category = "generative"
+        self.model_api_key_name = "HF_KEY"
         self.llm_response = None
         self.usage = None
         self.logits = None
@@ -8824,10 +8254,10 @@ class HFGenerativeModel(BaseModel):
                         torch = importlib.import_module("torch")
                         GLOBAL_TORCH_IMPORT = True
                     except:
-                        raise LLMWareException(message="Exception: could not load torch module.")
+                        raise LLMWareException(message="HFGenerativeModel - could not load torch module.")
 
                 else:
-                    raise LLMWareException(message="Exception: need to import torch to use this class.")
+                    raise LLMWareException(message="HFGenerativeModel - need to import torch to use this class.")
 
         # end dynamic import here
 
@@ -8851,21 +8281,14 @@ class HFGenerativeModel(BaseModel):
             # set to defaults for HF models in Model Catalog
             # this can be over-ridden post initiation if needed for custom models
             self.prompt_wrapper = "human_bot"
-            self.instruction_following = False
 
         # set specific parameters associated with custom models
         # note - these two parameters will control how prompts are handled - model-specific
         self.prompt_wrapper = prompt_wrapper
-        self.instruction_following = instruction_following
 
         if not model_card:
             # safety - empty iterable rather than 'None'
             model_card = []
-
-        if "instruction_following" in model_card:
-            self.instruction_following = model_card["instruction_following"]
-        else:
-            self.instruction_following = False
 
         if "prompt_wrapper" in model_card:
             self.prompt_wrapper = model_card["prompt_wrapper"]
@@ -8941,11 +8364,11 @@ class HFGenerativeModel(BaseModel):
 
             if self.use_gpu:
                 self.model.to('cuda')
-                logger.debug("update: HFGenerative loading - moving model to cuda")
+                logger.debug("HFGenerativeModel - loading - moving model to cuda")
 
         else:
             if not api_endpoint:
-                logger.error("error: HFGenerativeModel - could not identify model  - ", model_name)
+                logger.error("HFGenerativeModel - could not identify model  - ", model_name)
 
         # no api key expected or required
         self.api_key = api_key
@@ -8974,26 +8397,6 @@ class HFGenerativeModel(BaseModel):
 
         self.post_init()
 
-    def set_api_key(self, api_key, env_var="USER_MANAGED_HF_API_KEY"):
-
-        """ Sets the API key - generally not needed for public HF repositories. """
-
-        os.environ[env_var] = api_key
-        logger.info("update: added and stored HF api_key in environmental variable- %s", env_var)
-
-        return self
-
-    def _get_api_key(self, env_var="USER_MANAGED_HF_API_KEY"):
-
-        """ Gets API key from os.environ variable. """
-
-        self.api_key = os.environ.get(env_var)
-
-        if not self.api_key:
-            logger.error("error: _get_api_key could not successfully retrieve value from: %s ", env_var)
-
-        return self.api_key
-
     def token_counter(self, text_sample):
 
         """ Quick approximate token counter - uses default tokenizer so may have minor differences from the
@@ -9003,60 +8406,6 @@ class HFGenerativeModel(BaseModel):
         toks = tokenizer.encode(text_sample).ids
 
         return len(toks)
-
-    def prompt_engineer(self, query, context, inference_dict):
-
-        """ Applies prompt and templating preparation. """
-
-        # if loaded model was not pretrained on instruction_following, then skip any instructions
-        if not self.instruction_following:
-
-            if context:
-                output = context + "\n" + query
-            else:
-                output = query
-
-            # unlikely that there would be an 'instruct wrapping' on text, but allow for possibility
-            if self.prompt_wrapper:
-                output = PromptCatalog().apply_prompt_wrapper(output, self.prompt_wrapper,
-                                                              instruction=None)
-
-            return output
-
-        # move ahead to add instructions and prompt engineering
-
-        if not self.add_prompt_engineering:
-            if context:
-                selected_prompt = "default_with_context"
-            else:
-                selected_prompt = "default_no_context"
-        else:
-            selected_prompt = self.add_prompt_engineering
-
-        prompt_dict = PromptCatalog().build_core_prompt(prompt_name=selected_prompt,
-                                                        separator=self.separator,
-                                                        query=query,
-                                                        context=context,
-                                                        inference_dict=inference_dict)
-
-        if prompt_dict:
-            prompt_engineered = prompt_dict["core_prompt"]
-        else:
-            # default case
-            prompt_engineered = "Please read the following text: " + context + self.separator
-            prompt_engineered += "Based on this text, please answer the question: " + query + self.separator
-            prompt_engineered += "Please answer the question only with facts provided in the materials.  " \
-                                 "If the question can not be answered in the materials, then please " \
-                                 "respond 'Not Found.'"
-
-        #   final wrapping, based on model-specific instruct training format
-        #   --provides a final 'wrapper' around the core prompt text, based on model expectations
-
-        if self.prompt_wrapper:
-            prompt_engineered = PromptCatalog().apply_prompt_wrapper(prompt_engineered, self.prompt_wrapper,
-                                                                     instruction=None)
-
-        return prompt_engineered
 
     def inference(self, prompt, add_context=None, add_prompt_engineering=None, api_key=None,
                   inference_dict=None):
@@ -9448,7 +8797,7 @@ class HFGenerativeModel(BaseModel):
         self.preview()
 
         if not self.primary_keys:
-            logger.warning("warning: function call - no keys provided - function call may yield unpredictable results")
+            logger.warning("HFGenerativeModel - function call - no keys provided - function call may yield unpredictable results")
 
         #   START - route to api endpoint
 
@@ -9678,11 +9027,11 @@ class HFGenerativeModel(BaseModel):
                 output_value = output_rem
 
             if output_type == "string":
-                logger.warning("update: automatic conversion of function call output failed, and attempt to "
-                                "remediate was not successful - %s ", output_str)
+                logger.warning(f"HFGenerativeModel - automatic conversion of function call output failed, and attempt to "
+                               f"remediate was not successful - {output_str}")
             else:
-                logger.info("update: function call output could not be automatically converted, but remediation "
-                                "was successful to type - %s ", output_type)
+                logger.info(f"HFGenerativeModel - function call output could not be automatically converted, but remediation "
+                            f"was successful to type - {output_type}")
 
         # INSERT ENDS HERE
 
@@ -9747,7 +9096,7 @@ class HFGenerativeModel(BaseModel):
                     output["output_tokens"] = []
 
         except:
-            logger.warning("warning: api inference was not successful")
+            logger.warning(f"HFGenerativeModel - API inference was not successful")
             output = {"llm_response": "api-inference-error", "usage": {}}
 
         # output inference parameters
@@ -9822,10 +9171,10 @@ class HFGenerativeModel(BaseModel):
 
             # need to clean up logits
         except:
-            logger.warning("warning: api inference was not successful")
+            logger.warning(f"HFGenerativeModel - api inference was not successful")
             output = {}
 
-        logger.info(f"TEST: executed Agent call over API endpoint - {model_name} - {function} - {output}")
+        logger.info(f"HFGenerativeModel - executed Agent call over API endpoint - {model_name} - {function} - {output}")
 
         # output inference parameters
         self.llm_response = output["llm_response"]
@@ -9847,7 +9196,7 @@ class GGUFGenerativeModel(BaseModel):
     """ Implementation of GGUF Model class - instantiate and run inferences and function calls using
     GGUF llama.cpp models """
 
-    def __init__(self, model_name=None, model_card=None, api_key=None, prompt_wrapper=None, instruction_following=False,
+    def __init__(self, model_name=None, model_card=None, api_key=None, prompt_wrapper=None,
                  context_window=2048, use_gpu_if_available=True, get_logits=False,
                  sample=True, max_output=100, temperature=0.3, api_endpoint=None, **kwargs):
 
@@ -9897,7 +9246,6 @@ class GGUFGenerativeModel(BaseModel):
 
         self.model_name = model_name
         self.prompt_wrapper = prompt_wrapper
-        self.instruction_following = instruction_following
         self.trailing_space = ""
         self.separator = "\n"
         self.eos_token_id = 0
@@ -9949,9 +9297,6 @@ class GGUFGenerativeModel(BaseModel):
 
             if "gguf_repo" in model_card:
                 self.gguf_repo = model_card["gguf_repo"]  # e.g., "llmware/dragon-mistral-7b-v0-gguf"
-
-            if "instruction_following" in model_card:
-                self.instruction_following = model_card["instruction_following"]
 
         #   temperature configuration
 
@@ -10060,13 +9405,14 @@ class GGUFGenerativeModel(BaseModel):
 
         self._lib = add_ctypes_declarations(self._lib)
 
+        # set log configuration before backend_init
+        self._lib.llama_log_set(llama_log_callback, ctypes.c_void_p(0))
+
         if not GGUFConfigs().get_config("backend_initialized"):
             # is this backend init required?
             # note: re-initializing more than once can create error with vulkan
             self._lib.llama_backend_init()
             GGUFConfigs().set_config("backend_initialized", True)
-
-        self._lib.llama_log_set(llama_log_callback, ctypes.c_void_p(0))
 
         self.model_params = self._lib.llama_model_default_params()
 
@@ -10175,7 +9521,7 @@ class GGUFGenerativeModel(BaseModel):
             if os.path.exists(custom_path):
                 _lib_paths = [custom_path]
             else:
-                raise LLMWareException(message="ModuleNotFound error: could not find location of custom lib")
+                raise LLMWareException(message="GGUFGenerativeModel - ModuleNotFound error: could not find location of custom lib")
 
             # for windows cuda, ensure that cuda paths can be found
             # mirrors standard in main default path
@@ -10334,8 +9680,6 @@ class GGUFGenerativeModel(BaseModel):
 
         token = self._lib.llama_sampler_sample(self._sampler, self._ctx.ctx, ridx)
 
-        # token = int(self.logits_record[-1][0][0])
-
         if tmp_sampler:
             self._sampler = None
         return token
@@ -10480,8 +9824,7 @@ class GGUFGenerativeModel(BaseModel):
 
                 return_code = self._lib.llama_decode(self._ctx.ctx, self._batch.batch)
 
-                # TODO: add better error handling if return_code 1 -
-                #  usually overflow of ctx
+                # TODO: add better error handling if return_code 1 - usually overflow of ctx
 
                 if return_code != 0:
                     raise RuntimeError(f"GGUFGenerativeModel - generate - llama_decode call returned {return_code} - in most cases, this "
@@ -10615,27 +9958,6 @@ class GGUFGenerativeModel(BaseModel):
 
         return top_logits
 
-    def set_api_key(self, api_key, env_var="USER_MANAGED_GGUF_API_KEY"):
-
-        """ Sets API key - generally not used in GGUF models. """
-
-        # set api_key
-        os.environ[env_var] = api_key
-        logger.info("GGUFGenerativeModel - added and stored GGUF api_key in environmental variable- %s", env_var)
-
-        return self
-
-    def _get_api_key(self, env_var="USER_MANAGED_GGUF_API_KEY"):
-
-        """ Gets API key - generally not used in GGUF models. """
-
-        self.api_key = os.environ.get(env_var)
-
-        if not self.api_key:
-            logger.error("GGUFGenerativeModel - _get_api_key could not successfully retrieve value from: %s ", env_var)
-
-        return self.api_key
-
     def token_counter(self, text_sample):
 
         if not text_sample:
@@ -10708,7 +10030,7 @@ class GGUFGenerativeModel(BaseModel):
         self._ctx = None
         self._model = None
 
-        return 0
+        return True
 
     def inference(self, prompt, add_context=None, add_prompt_engineering=None, api_key=None, inference_dict=None,
                   get_logits=False):
@@ -10910,11 +10232,11 @@ class GGUFGenerativeModel(BaseModel):
                     output_response.update({"llm_response": output_rem})
 
             if output_type == "string":
-                logger.warning("GGUFGenerativeModel - function call - automatic conversion of function call output failed, and attempt to "
-                               "remediate was not successful - %s ", output_str)
+                logger.warning(f"GGUFGenerativeModel - function call - automatic conversion of function call output failed, and attempt to "
+                               f"remediate was not successful - {output_str}")
             else:
-                logger.info("GGUFGenerativeModel - function call output could not be automatically converted, but remediation "
-                            "was successful to type - %s ", output_type)
+                logger.info(f"GGUFGenerativeModel - function call output could not be automatically converted, but remediation "
+                            f"was successful to type - {output_type}")
 
         #   update linked to BaseModel
         self.prompt = ""
@@ -11194,7 +10516,7 @@ class GGUFGenerativeModel(BaseModel):
                     output["output_tokens"] = []
 
         except:
-            logger.warning("warning: api inference was not successful")
+            logger.warning("GGUFGenerativeModel - API inference was not successful")
             output = {"llm_response": "api-inference-error", "usage": {}}
 
         #   update linked to BaseModel
@@ -11427,7 +10749,7 @@ class WhisperCPPModel(BaseModel):
                     # NEW INSERT - if fail, and CUDA selected, then try to fall back to matching CPU version
                     if fall_back_option:
                         try:
-                            logger.warning("update: Not successful loading primary lib, so reverting to secondary "
+                            logger.warning("WhisperCPPModel - Not successful loading primary lib, so reverting to secondary "
                                            "driver (which may be slower).")
 
                             return ctypes.CDLL(str(fall_back_option), **cdll_args)
@@ -11443,12 +10765,12 @@ class WhisperCPPModel(BaseModel):
                         raise GGUFLibNotLoadedException("whisper_cpp_backend",sys.platform.lower(),
                                                         self.use_gpu, _lib_path, custom_path)
             else:
-                logger.warning(f"update: looking for WhisperCPP lib - path does not exist - {str(_lib_path)}")
+                logger.warning(f"WhisperCPPModel - looking for WhisperCPP lib - path does not exist - {str(_lib_path)}")
 
         # Try to load the shared library, handling potential errors
         # *** something has gone wrong - could not find the lib files
 
-        raise FileNotFoundError(f"Exception: WhisperCPP Shared library not found at paths - {str(_lib_paths)}")
+        raise FileNotFoundError(f"WhisperCPP Shared library not found at paths - {str(_lib_paths)}")
 
     # new method starts here
 
@@ -11483,30 +10805,30 @@ class WhisperCPPModel(BaseModel):
 
         if not file.endswith(".wav"):
 
-            logger.info("update: WhisperCPPModel - inference - input file needs to be converted to .wav - "
-                         "will try to do right now.")
+            logger.info(f"WhisperCPPModel - inference - input file needs to be converted to .wav - "
+                        f"will try to do right now.")
 
             new_file_path = Utilities().convert_media_file_to_wav(self.prompt,
                                                                   save_path=LLMWareConfig().get_tmp_path(),
                                                                   file_out="converted_file_tmp.wav")
 
             if not new_file_path:
-                logger.warning("update: WhisperCPPModel - inference - conversion was not successful.  "
-                                "The most likely causes of this error - \n"
-                                "1.  File type is not supported - the following are the supported file types - "
-                                "mp3, m4a, mp4, wma, aac, ogg, flv. \n"
-                                "2.  lib ffmpeg is not installed on your system.  This is the core audio processing "
-                                "library that handles the file conversion.\n"
-                                "--to install on Mac:  brew install ffmpeg \n"
-                                "--to install on Linux: sudo apt install ffmpeg \n"
-                                "--to install on Windows: see ffmpeg.org/download.html for download/install \n")
+                logger.warning(f"WhisperCPPModel - inference - conversion was not successful.  "
+                               f"The most likely causes of this error - \n"
+                               f"1.  File type is not supported - the following are the supported file types - "
+                               f"mp3, m4a, mp4, wma, aac, ogg, flv. \n"
+                               f"2.  lib ffmpeg is not installed on your system.  This is the core audio processing "
+                               f"library that handles the file conversion.\n"
+                               f"--to install on Mac:  brew install ffmpeg \n"
+                               f"--to install on Linux: sudo apt install ffmpeg \n"
+                               f"--to install on Windows: see ffmpeg.org/download.html for download/install \n")
 
                 null_output = {"llm_response": "", "segments": []}
                 return null_output
 
             else:
-                logger.info(f"update: WhisperCPPModel - inference - file conversion to .wav successful - "
-                             f"new file at tmp path - {new_file_path}")
+                logger.info(f"WhisperCPPModel - inference - file conversion to .wav successful - "
+                            f"new file at tmp path - {new_file_path}")
 
                 file = new_file_path
 
@@ -11599,7 +10921,7 @@ class WhisperCPPModel(BaseModel):
                                    len(data))
 
         if w != 0:
-            raise LLMWareException(message=f"Exception: WhisperCPPModel - inference: {w}")
+            raise LLMWareException(message=f"WhisperCPPModel - inference: {w}")
 
         segments = []
         all_text = ""
@@ -11788,8 +11110,8 @@ class LLMWareSemanticModel(BaseModel):
         self.sentence = None
 
         if model:
-            logger.info("update: SemanticEmbedding model received model - will attempt to load as "
-                         "Sentence Transformer model")
+            logger.info("LLMWareSemanticEmbeddingModel - received model - will attempt to load as "
+                        "Sentence Transformer model")
 
             self.model = model
             self.received_loaded_model = True
@@ -11805,9 +11127,8 @@ class LLMWareSemanticModel(BaseModel):
                     #   Pooling layer, and further consolidates the embeddings
 
                     if len(model) > 2:
-                        logger.info("update: Sentence Transformer model with more than two layers - unusual - "
-                                     " depending upon the architecture, there may be issues loading the model- %s",
-                                     len(model))
+                        logger.info(f"Sentence Transformer model with more than two layers - unusual - "
+                                     f" depending upon the architecture, there may be issues loading the model- {len(model)}")
 
                         #   note: the most common case is with a Dense 3rd layer that maps the Pooling output to
                         #   a different dimension - in this case - this should give the dimensions:
@@ -11817,7 +11138,7 @@ class LLMWareSemanticModel(BaseModel):
                         #               self.embedding_dims = last_layer_config["out_features"]
 
                 except:
-                    logger.error("error: could not identify model to run embedding - ", model_name)
+                    logger.error(f"LLMWareSemanticModel - could not identify model to run embedding - {model_name}")
                     raise ModelNotFoundException(model_name)
 
         if model_card and not model:
@@ -11846,7 +11167,7 @@ class LLMWareSemanticModel(BaseModel):
 
         # if fp: self.model_repo_location = fp
 
-        raise LLMWareException(message="Exception - this load option has been deprecated.   LLMWareSemanticModels "
+        raise LLMWareException(message="LLMWareSemanticModel - this load option has been deprecated. LLMWareSemanticModels "
                                        "should be pulled from a sentence transformer standard repository.")
 
     def embedding(self, sentence):
@@ -11904,13 +11225,12 @@ class ModelResources:
             cls._ModelState.models_list.append(model_name)
             cls._ModelState.models_loaded += 1
 
-            logger.info(f"update: ModelResources - {cls._ModelState.models_loaded} - "
-                         f"{cls._ModelState.models_list}")
+            logger.info(f"ModelResources - {cls._ModelState.models_loaded} - {cls._ModelState.models_list}")
 
     @classmethod
     def unload_model(cls, model_name):
         """ Not implemented currently. """
-        return 0
+        return True
 
     @classmethod
     def check_if_model_loaded(cls, model_name):
@@ -11930,6 +11250,7 @@ class ModelResources:
 
 
 class MultiModalModel:
+
     """A class to handle multi-modal models, supporting text, image, and other data types."""
 
     def __init__(self, model_name, model_type, preprocessors=None, postprocessors=None):
@@ -11972,7 +11293,9 @@ class MultiModalModel:
         }
 
     def _run_model(self, inputs):
+
         """Run the model on preprocessed inputs based on the model type."""
+
         if not hasattr(self, 'model') or self.model is None:
             raise ValueError("Model is not loaded. Please load a model before running inference.")
 
@@ -12038,6 +11361,7 @@ class MultiModalModel:
         else:
             raise ValueError(f"Unsupported model type: {self.model_type}")
 
+
 class PyTorchLoader:
 
     """ PyTorchLoader is a wrapper class that consolidates all of the PyTorch model loading functions
@@ -12081,7 +11405,8 @@ class PyTorchLoader:
             global GLOBAL_TORCH_IMPORT
             if not GLOBAL_TORCH_IMPORT:
 
-                logger.debug("Pytorch loader - local dynamic load of torch here")
+                logger.debug("PyTorchLoader - local dynamic load of torch here")
+
                 if util.find_spec("torch"):
 
                     try:
@@ -12089,10 +11414,10 @@ class PyTorchLoader:
                         torch = importlib.import_module("torch")
                         GLOBAL_TORCH_IMPORT = True
                     except:
-                        raise LLMWareException(message="Exception: could not load torch module.")
+                        raise LLMWareException(message="PyTorchLoader - could not load torch module.")
 
                 else:
-                    raise LLMWareException(message="Exception: need to import torch to use this class.")
+                    raise LLMWareException(message="PyTorchLoader - need to import torch to use this class.")
 
             if self.api_key:
 
@@ -12140,7 +11465,7 @@ class PyTorchLoader:
             global GLOBAL_TORCH_IMPORT
             if not GLOBAL_TORCH_IMPORT:
 
-                logger.debug("Pytorch loader - local dynamic load of torch here")
+                logger.debug("PyTorchLoader - local dynamic load of torch here")
                 if util.find_spec("torch"):
 
                     try:
@@ -12148,10 +11473,10 @@ class PyTorchLoader:
                         torch = importlib.import_module("torch")
                         GLOBAL_TORCH_IMPORT = True
                     except:
-                        raise LLMWareException(message="Exception: could not load torch module.")
+                        raise LLMWareException(message="PyTorchLoader - could not load torch module.")
 
                 else:
-                    raise LLMWareException(message="Exception: need to import torch to use this class.")
+                    raise LLMWareException(message="PyTorchLoader - need to import torch to use this class.")
 
             if self.api_key:
 
@@ -12199,7 +11524,7 @@ class PyTorchLoader:
             global GLOBAL_TORCH_IMPORT
             if not GLOBAL_TORCH_IMPORT:
 
-                logger.debug("Pytorch loader - local dynamic load of torch here")
+                logger.debug("PyTorchLoader - local dynamic load of torch here")
                 if util.find_spec("torch"):
 
                     try:
@@ -12207,10 +11532,10 @@ class PyTorchLoader:
                         torch = importlib.import_module("torch")
                         GLOBAL_TORCH_IMPORT = True
                     except:
-                        raise LLMWareException(message="Exception: could not load torch module.")
+                        raise LLMWareException(message="PyTorchLoader - could not load torch module.")
 
                 else:
-                    raise LLMWareException(message="Exception: need to import torch to use this class.")
+                    raise LLMWareException(message="PyTorchLoader - need to import torch to use this class.")
 
             if self.api_key:
 
@@ -12457,12 +11782,10 @@ class WindowsLocalFoundryHandler:
 
         try:
             subprocess.Popen(cmd_args, shell=True)
-            logger.info(f"WindowsLocalFoundryModel - server "
-                        f"stopped successfully")
+            logger.info(f"WindowsLocalFoundryModel - server stopped successfully")
 
         except:
-            logger.info(f"WindowsLocalFoundryModel - tried to stop server - "
-                        f"unsuccessful - skipping")
+            logger.info(f"WindowsLocalFoundryModel - tried to stop server - unsuccessful - skipping")
 
         return True
 
@@ -12560,11 +11883,10 @@ class WindowsLocalFoundryHandler:
                 for model in list_loaded_models:
 
                     mgr.unload_model(model.id, force=True)
-                    logger.info(f"release_all_models - unloading model - {model.id}")
+                    logger.info(f"WindowsLocalFoundryHandler - release_all_models - unloading model - {model.id}")
 
                     list_loaded_models = mgr.list_loaded_models()
-                    logger.info(f"release_all_models - updated loaded models - "
-                                f"{list_loaded_models}")
+                    logger.info(f"WindowsLocalFoundryHandler - release_all_models - updated loaded models - {list_loaded_models}")
 
         return response
 
@@ -12656,7 +11978,7 @@ class WindowsLocalFoundryHandler:
         # List models in cache
         mgr = self.get_manager()
         local_models = mgr.list_cached_models()
-        logger.info(f"Models in cache - {local_models}")
+        logger.info(f"WindowsLocalFoundryHandler - odels in cache - {local_models}")
         return model_list
 
 
@@ -12710,7 +12032,6 @@ class WindowsLocalFoundryModel(BaseModel):
         self.prompt = ""
         self.context = ""
 
-        self.instruction_following = False
         self.prompt_wrapper = None
 
         # provides option to pass custom openai_client to
@@ -12754,8 +12075,7 @@ class WindowsLocalFoundryModel(BaseModel):
 
                 list_loaded_models = mgr.list_loaded_models()
 
-                logger.info(f"prepare_foundry_manager_and_model - "
-                            f"unloading model - {list_loaded_models}")
+                logger.info(f"prepare_foundry_manager_and_model - unloading model - {list_loaded_models}")
 
         if loaded_model:
             if loaded_model != self.model_name:
@@ -12775,46 +12095,6 @@ class WindowsLocalFoundryModel(BaseModel):
             self.model_id = self.manager.get_model_info(self.model_name).id
 
         return True
-
-    def prompt_engineer_chatgpt3(self, query, context, inference_dict=None):
-
-        """ Builds prompt in ChatGPT format.  """
-
-        if not self.add_prompt_engineering:
-            if context:
-                selected_prompt = "default_with_context"
-            else:
-                selected_prompt = "default_no_context"
-        else:
-            if context:
-                selected_prompt = "default_with_context"
-            else:
-                selected_prompt = "default_no_context"
-
-        prompt_dict = PromptCatalog().build_core_prompt(prompt_name=selected_prompt,
-                                                        separator=self.separator,
-                                                        query=query, context=context,
-                                                        inference_dict=inference_dict)
-
-        system_message = prompt_dict["prompt_card"]["system_message"]
-        if not system_message:
-            system_message = "You are a helpful assistant."
-
-        system_instruction = None
-        if inference_dict:
-            if "system_instruction" in inference_dict:
-                system_instruction = inference_dict["system_instruction"]
-        if not system_instruction:
-            system_instruction = system_message
-
-        core_prompt = prompt_dict["core_prompt"]
-
-        messages = [
-            {"role": "system", "content": system_instruction},
-            {"role": "user", "content": core_prompt}
-        ]
-
-        return messages
 
     def prompt_engineer(self, query, context,inference_dict=None):
 
@@ -12869,12 +12149,10 @@ class WindowsLocalFoundryModel(BaseModel):
         try:
             from foundry_local import FoundryLocalManager
             response = FoundryLocalManager().unload_model(foundry_name, force=True)
-            logger.info(f"WindowsLocalFoundryModel - "
-                        f"successful unload model")
+            logger.info(f"WindowsLocalFoundryModel - successful unload model")
 
         except:
-            logger.info(f"WindowsLocalFoundryModel - unload not successful - "
-                        f"skipping")
+            logger.info(f"WindowsLocalFoundryModel - unload not successful - skipping")
 
         return True
 
@@ -12889,11 +12167,9 @@ class WindowsLocalFoundryModel(BaseModel):
 
         try:
             response = self.manager.unload_model(foundry_name, force=True)
-            logger.info(f"WindowsLocalFoundryModel - "
-                        f"successful unload model")
+            logger.infof("WindowsLocalFoundryModel - successful unload model")
         except:
-            logger.info(f"WindowsLocalFoundryModel - unload not successful - "
-                        f"skipping")
+            logger.info(f"WindowsLocalFoundryModel - unload not successful - skipping")
 
         return True
 
@@ -12970,7 +12246,6 @@ class WindowsLocalFoundryModel(BaseModel):
         for chunk in stream:
             if chunk.choices[0].delta.content is not None:
                 token = chunk.choices[0].delta.content or ""
-                # print(chunk.choices[0].delta.content, end="", flush=True)
                 text_out += token
                 # yield token
 
@@ -13043,8 +12318,7 @@ class WindowsLocalFoundryModel(BaseModel):
         prompt_enriched = self.prompt_engineer(prompt,add_context,
                                                inference_dict=inference_dict)
 
-        logger.info(f"WindowsLocalFoundryModel - stream - created prompt - "
-                    f"starting stream")
+        logger.info(f"WindowsLocalFoundryModel - stream - created prompt - starting stream")
 
         # new - change with openai v1 api
         try:
@@ -13075,7 +12349,6 @@ class WindowsLocalFoundryModel(BaseModel):
         for chunk in stream:
             if chunk.choices[0].delta.content is not None:
                 token = chunk.choices[0].delta.content or ""
-                # print(chunk.choices[0].delta.content, end="", flush=True)
                 text_out += token
                 yield token
 
@@ -13362,11 +12635,11 @@ class ONNXEmbeddingModel(BaseModel):
             try:
                 config = json.load(open(config_path, "r", errors="ignore"))
             except:
-                logger.warning("onnx classifier config could not be loaded from file")
+                logger.warning("ONNXEmbeddingModel - classifier config could not be loaded from file")
                 pass
 
         if not config:
-            logger.warning("onnx classifier config - will not be able to convert outputs to keys - no config found.")
+            logger.warning("ONNXEmbeddingModel - classifier config - will not be able to convert outputs to keys - no config found.")
 
         self.tokenizer.enable_truncation(300)
         self.tokenizer.enable_padding(pad_token="<pad>")
@@ -13416,7 +12689,7 @@ class ONNXVisionGenerativeModel(BaseModel):
     Other multimedia types and additional model support - will be added over time. """
 
     def __init__(self, model_name=None, api_key=None, model_card=None,
-                 prompt_wrapper=None, instruction_following=False, context_window=2048,
+                 prompt_wrapper=None, context_window=2048,
                  use_gpu_if_available=True, trust_remote_code=True, sample=True, max_output=100, temperature=0.3,
                  get_logits=False, api_endpoint=None, **kwargs):
 
@@ -13475,7 +12748,6 @@ class ONNXVisionGenerativeModel(BaseModel):
             # set to defaults for HF models in Model Catalog
             # this can be over-ridden post initiation if needed for custom models
             self.prompt_wrapper = "phi_3_vision"
-            self.instruction_following = False
 
         # insert dynamic onnx load here
 
@@ -13516,12 +12788,6 @@ class ONNXVisionGenerativeModel(BaseModel):
         if not model_card:
             # safety - empty iterable rather than 'None'
             model_card = []
-
-        # deprecated attribute - will be removed in future releases
-        if "instruction_following" in model_card:
-            self.instruction_following = model_card["instruction_following"]
-        else:
-            self.instruction_following = False
 
         if "prompt_wrapper" in model_card:
             self.prompt_wrapper = model_card["prompt_wrapper"]
@@ -13608,14 +12874,6 @@ class ONNXVisionGenerativeModel(BaseModel):
         """ Not implemented. """
         return True
 
-    def set_api_key(self, api_key, env_var=""):
-        """ Not implemented for this model class """
-        return True
-
-    def _get_api_key(self, env_var=""):
-        """ Not implemented for this model class """
-        return True
-
     def inference(self, text_prompt, image_path, **kwargs):
 
         """ Vision inference expects two inputs -
@@ -13641,8 +12899,7 @@ class ONNXVisionGenerativeModel(BaseModel):
         try:
             inputs = self.processor(prompt, images=images)
         except Exception as e:
-            logger.info(f"ONNXVisionGenerativeModel - processor not successful - "
-                        f"generated run time error - {e}")
+            logger.info(f"ONNXVisionGenerativeModel - processor not successful - generated run time error - {e}")
             inputs = []
 
         logging.info("ONNXVisionGenerative Model - Generating response.")
@@ -13668,7 +12925,7 @@ class ONNXVisionGenerativeModel(BaseModel):
                 break
 
         logging.info(f"\nONNXVisionGenerativeModel - tokens generated: {token_count}")
-        logging.info(f"\nONNXVisionGenerative Model - processing time: {time.time()-t0}")
+        logging.info(f"\nONNXVisionGenerativeModel - processing time: {time.time()-t0}")
 
         t1 = time.time()
 
@@ -13713,8 +12970,7 @@ class ONNXVisionGenerativeModel(BaseModel):
         try:
             inputs = self.processor(prompt, images=images)
         except Exception as e:
-            logger.info(f"ONNXVisionGenerativeModel - processor not successful - "
-                        f"generated run time error - {e}")
+            logger.info(f"ONNXVisionGenerativeModel - processor not successful - generated run time error - {e}")
             inputs = []
 
         logging.info("ONNXVisionGenerative Model - Generating response.")
@@ -13742,7 +12998,7 @@ class ONNXVisionGenerativeModel(BaseModel):
             yield new_token_dec
 
         logging.info(f"\nONNXVisionGenerativeModel - tokens generated: {token_count}")
-        logging.info(f"\nONNXVisionGenerative Model - processing time: {time.time()-t0}")
+        logging.info(f"\nONNXVisionGenerativeModel - processing time: {time.time()-t0}")
 
         self.register()
 
@@ -14325,12 +13581,12 @@ class OVEmbeddingModel(BaseModel):
 
             try:
                 gpu_device_name = core.get_property("GPU", "FULL_DEVICE_NAME")
-                logger.info(f"OVGenerativeModel - found gpu device - name: {gpu_device_name}.")
+                logger.info(f"OVEmbeddingeModel - found gpu device - name: {gpu_device_name}.")
                 device = "GPU"
                 logger.info(f"OVEmbeddingModel - successful finding GPU")
 
             except:
-                logger.debug("OVGenerativeModel - loading - could not find gpu - setting device for CPU")
+                logger.debug("OVEmbeddingModel - loading - could not find gpu - setting device for CPU")
                 device = "CPU"
 
             self._device = device
@@ -14339,8 +13595,7 @@ class OVEmbeddingModel(BaseModel):
             ov_config = {}
             self.request = core.compile_model(self.model, self._device, ov_config)
 
-        logger.info(f"OVEmbedding - completed model compile - {self.model_name} "
-                    f"on device - {self._device}")
+        logger.info(f"OVEmbeddingModel - completed model compile - {self.model_name} on device - {self._device}")
 
         return self
 
@@ -14376,14 +13631,6 @@ class OVEmbeddingModel(BaseModel):
                                            f"{e}")
 
         return outputs
-
-    def set_api_key(self, api_key, env_var=""):
-        """ Not implemented """
-        return True
-
-    def _get_api_key(self, env_var=""):
-        """ Not implemented """
-        return True
 
     def token_counter(self, text_sample):
 
@@ -14500,8 +13747,7 @@ class OVEmbeddingModel(BaseModel):
                                 "score": score.item()} for i, score in enumerate(scores[0])]
             except:
                 dict_scores = [{"label": "NA", "score": 0.0}]
-                logger.info(f"OVEmbeddingModel - classify configs not resolved - {self.config} - "
-                            f"{scores[0]}")
+                logger.info(f"OVEmbeddingModel - classify configs not resolved - {self.config} - {scores[0]}")
         else:
             # report scores without label if not available (e.g, missing config)
             dict_scores = []
@@ -14683,7 +13929,7 @@ class GGUFVisionGenerativeModel(BaseModel):
 
     """
 
-    def __init__(self, model_name=None, model_card=None, api_key=None, prompt_wrapper=None, instruction_following=False,
+    def __init__(self, model_name=None, model_card=None, api_key=None, prompt_wrapper=None,
                  context_window=2048, use_gpu_if_available=True, get_logits=False,
                  sample=True, max_output=500, temperature=0.0, api_endpoint=None, **kwargs):
 
@@ -14763,7 +14009,6 @@ class GGUFVisionGenerativeModel(BaseModel):
         self.max_output_len = self.n_seq_max
         self.model_name = model_name
         self.prompt_wrapper = prompt_wrapper
-        self.instruction_following = instruction_following
         self.trailing_space = ""
         self.separator = "\n"
         self.eos_token_id = 0
@@ -14814,9 +14059,6 @@ class GGUFVisionGenerativeModel(BaseModel):
 
             if "gguf_repo" in model_card:
                 self.gguf_repo = model_card["gguf_repo"]  # e.g., "llmware/dragon-mistral-7b-v0-gguf"
-
-            if "instruction_following" in model_card:
-                self.instruction_following = model_card["instruction_following"]
 
         #   temperature configuration
 
@@ -14986,12 +14228,13 @@ class GGUFVisionGenerativeModel(BaseModel):
         self._lib = self._load_llama_cpp_shared_library()
         self._lib = add_ctypes_declarations(self._lib)
 
+        # set log configuration before backend_init
+        self._lib.llama_log_set(llama_log_callback, ctypes.c_void_p(0))
+
         if not GGUFConfigs().get_config("backend_initialized"):
             # is this backend init required?
             self._lib.llama_backend_init()
             GGUFConfigs().set_config("backend_initialized", True)
-
-        self._lib.llama_log_set(llama_log_callback, ctypes.c_void_p(0))
 
         self.model_params = self._lib.llama_model_default_params()
 
@@ -15076,7 +14319,7 @@ class GGUFVisionGenerativeModel(BaseModel):
             if os.path.exists(custom_path):
                 _lib_paths = [custom_path]
             else:
-                raise LLMWareException(message="ModuleNotFound error: could not find location of custom lib")
+                raise LLMWareException(message="GGUFVisionGenerativeModel - could not find location of custom lib")
 
         else:
 
@@ -15251,7 +14494,7 @@ class GGUFVisionGenerativeModel(BaseModel):
             if os.path.exists(custom_path):
                 _lib_paths = [custom_path]
             else:
-                raise LLMWareException(message="ModuleNotFound error: could not find location of custom lib")
+                raise LLMWareException(message="GGUFVisionGenerativeModel - could not find location of custom lib")
 
         else:
 
@@ -15571,8 +14814,7 @@ class GGUFVisionGenerativeModel(BaseModel):
         context_window = self.n_ctx()
 
         if input_len > context_window:
-            logger.warning("GGUFCLIPGenerativeModel - input is too long for model context window - "
-                           "truncating")
+            logger.warning("GGUFVisionGenerativeModel - input is too long for model context window - truncating")
             min_output_len = 10
             prompt_tokens = prompt_tokens[0:context_window - min_output_len]
             input_len = len(prompt_tokens)
@@ -15730,7 +14972,7 @@ class GGUFVisionGenerativeModel(BaseModel):
 
                 # TODO: add better error handling if return_code 1 - usually overflow of ctx
                 if return_code != 0:
-                    raise RuntimeError(f"llama_decode call returned {return_code} - in most cases, this "
+                    raise RuntimeError(f"GGUFVisionGenerativeModel - llama_decode call returned {return_code} - in most cases, this "
                                        f"is due to exceeding the maximum context window.")
 
                 self.input_ids[n_past: n_past + n_tokens] = batch
@@ -15778,8 +15020,7 @@ class GGUFVisionGenerativeModel(BaseModel):
                     break
 
                 if tokens_created > self.max_output_len:
-                    logger.info("GGUFVisionGenerativeModel - stopping generation loop - reached limit of "
-                                "max output len")
+                    logger.info("GGUFVisionGenerativeModel - stopping generation loop - reached limit of max output len")
                     break
 
     def tokenize(self, text, add_bos=True, special=False):
@@ -15857,32 +15098,10 @@ class GGUFVisionGenerativeModel(BaseModel):
             # experiment - try rounding the float number
             pair = (sm_args_sorted[logit_size - x - 1], round(sm_sorted[logit_size - x - 1], 3))
             top_logits.append(pair)
-            # print("--test: logits - ", x, top_logits)
 
         self.logits_record.append(top_logits)
 
         return top_logits
-
-    def set_api_key(self, api_key, env_var="USER_MANAGED_GGUF_API_KEY"):
-
-        """ Sets API key - generally not used in GGUF models. """
-
-        # set api_key
-        os.environ[env_var] = api_key
-        logger.info("added and stored GGUF api_key in environmental variable- %s", env_var)
-
-        return self
-
-    def _get_api_key(self, env_var="USER_MANAGED_GGUF_API_KEY"):
-
-        """ Gets API key - generally not used in GGUF models. """
-
-        self.api_key = os.environ.get(env_var)
-
-        if not self.api_key:
-            logger.warning("_get_api_key could not successfully retrieve value from: %s ", env_var)
-
-        return self.api_key
 
     @property
     def ctx(self):
@@ -15988,7 +15207,7 @@ class GGUFVisionGenerativeModel(BaseModel):
         self._ctx = None
         self._model = None
 
-        return 0
+        return True
 
     def inference(self, prompt, image_path, add_context=None, add_prompt_engineering=None, api_key=None,
                   inference_dict=None, get_logits=False, disable_eos=False):
@@ -16220,3 +15439,1290 @@ class GGUFVisionGenerativeModel(BaseModel):
     def inference_over_api_endpoint(self, prompt, context=None, inference_dict=None, get_logits=False):
         """ Not implemented for this model class """
         return True
+
+
+class TogetherAIModel(OpenAIGenModel):
+
+    """ TogetherAIModel class implements wrapper interface into Together AI API """
+
+    def __init__(self, model_name=None, api_key=None, context_window=4000,
+                 max_output=1000, temperature=0.0, **kwargs):
+        super().__init__(**kwargs)
+
+        self.model_class = "TogetherAIModel"
+        self.model_name = model_name
+        self.api_key = api_key
+        self.model_api_key_name = "TOGETHER_AI_KEY"
+
+    def stream(self, prompt, add_context=None, add_prompt_engineering=None, inference_dict=None,
+                  api_key=None, skip_pe_override=False):
+
+        """ Executes stream inference on Together AI Model. """
+
+        logger.info(f"TogetherAIModel - stream - {self.model_name}")
+
+        self.prompt = prompt
+
+        if add_context:
+            self.add_context = add_context
+
+        if add_prompt_engineering:
+            self.add_prompt_engineering = add_prompt_engineering
+
+        if inference_dict:
+
+            if "temperature" in inference_dict:
+                self.temperature = inference_dict["temperature"]
+
+            if "max_tokens" in inference_dict:
+                self.target_requested_output_tokens = inference_dict["max_tokens"]
+
+        # api_key passed directly
+        if api_key:
+            self.api_key = api_key
+
+        # if no api key, then get from Model Credentials or os.env variable
+        if not self.api_key:
+            self.api_key = self._get_api_key(self.model_api_key_name)
+
+        if not self.api_key:
+            logger.warning("TogetherAIModel - invoking TogetherAI Generative model with no api_key.")
+
+        #   call to preview hook (not implemented by default)
+        self.preview()
+
+        # default case - pass the prompt received without change
+        prompt_enriched = self.prompt
+
+        try:
+            from together import Together
+        except ImportError:
+            logger.warning(f"TogetherAIModel - could not load together sdk")
+
+        usage = {}
+        time_start = time.time()
+
+        if self.model_name:
+            if str(self.model_name).endswith("-together"):
+                self.model_name = self.model_name[:-len("-together")]
+
+        try:
+
+            # build prompt
+            messages = self.prompt_engineer_chatgpt3(prompt_enriched, self.add_context, inference_dict)
+
+            from together import Together
+
+            client = Together(api_key=self.api_key)
+            model_name = self.model_name
+
+            text_out = ""
+            prompt_tokens = 0
+            completion_tokens = 0
+
+            stream_response = client.chat.completions.create(model=model_name, messages=messages,
+                                                             stream=True)
+
+            # implement streaming generator to yield chunk of tokens
+
+            for chunk in stream_response:
+                if len(chunk.choices) > 0:
+                    token = chunk.choices[0].delta.content
+
+                    if token:
+                        text_out += str(token)
+                        completion_tokens += 1
+                        yield str(token)
+
+            total_tokens = completion_tokens + prompt_tokens
+
+            usage = {"input": prompt_tokens,
+                     "output": completion_tokens,
+                     "total": total_tokens,
+                     "metric": "tokens",
+                     "processing_time": time.time() - time_start}
+
+        except Exception as e:
+            # catch error
+            text_out = "/***ERROR***/"
+            usage = {"input":0, "output":0, "total":0, "metric": "tokens",
+                     "processing_time": time.time() - time_start}
+
+            logger.warning(f"TogetherAIModel - TogetherAI model inference produced error - {e}")
+
+        output_response = {"llm_response": text_out, "usage": usage}
+
+        # output inference parameters
+        self.llm_response = text_out
+        self.usage = usage
+        self.logits = None
+        self.output_tokens = None
+        self.final_prompt = prompt_enriched
+
+        self.register()
+
+        return output_response
+
+    def inference(self, prompt, add_context=None, add_prompt_engineering=None, inference_dict=None,
+               api_key=None):
+
+        """ Executes inference on Together AI Model. """
+
+        if self.model_name:
+            if str(self.model_name).endswith("-together"):
+                self.model_name = self.model_name[:-len("-together")]
+
+        self.prompt = prompt
+
+        if add_context:
+            self.add_context = add_context
+
+        if add_prompt_engineering:
+            self.add_prompt_engineering = add_prompt_engineering
+
+        if inference_dict:
+
+            if "temperature" in inference_dict:
+                self.temperature = inference_dict["temperature"]
+
+            if "max_tokens" in inference_dict:
+                self.target_requested_output_tokens = inference_dict["max_tokens"]
+
+        # api_key
+        if api_key:
+            self.api_key = api_key
+
+        if not self.api_key:
+            self.api_key = self._get_api_key(self.model_api_key_name)
+
+        if not self.api_key:
+            logger.error("TogetherAIModel - invoking Together AI Generative model with no api key.")
+
+        #   call to preview hook (not implemented by default)
+        self.preview()
+
+        # default case - pass the prompt received without change
+        prompt_enriched = self.prompt
+
+        try:
+            from together import Together
+        except ImportError:
+            logger.warning(f"TogetherAIModel - could not load together sdk")
+
+        usage = {}
+        time_start = time.time()
+
+        try:
+
+            # build prompt
+            messages = self.prompt_engineer_chatgpt3(prompt_enriched, self.add_context, inference_dict)
+
+            from together import Together
+
+            client = Together(api_key=self.api_key)
+            model_name = self.model_name
+
+            response = client.chat.completions.create(model=model_name, messages=messages)
+
+            text_out = response.choices[0].message.content
+
+            usage = {"input": response.usage.prompt_tokens,
+                     "output": response.usage.completion_tokens,
+                     "total": response.usage.total_tokens,
+                     "metric": "tokens",
+                     "processing_time": time.time() - time_start}
+
+        except Exception as e:
+            # catch error
+            text_out = "/***ERROR***/"
+            usage = {"input": 0, "output": 0, "total": 0, "metric": "tokens",
+                     "processing_time": time.time() - time_start}
+
+            logger.warning(f"TogetherAIModel - Together AI model inference produced error - {e}")
+
+        output_response = {"llm_response": text_out, "usage": usage}
+
+        # output inference parameters
+        self.llm_response = text_out
+        self.usage = usage
+        self.logits = None
+        self.output_tokens = None
+        self.final_prompt = prompt_enriched
+
+        self.register()
+
+        return output_response
+
+
+class BedrockAWSModel(OpenAIGenModel):
+
+    """ Bedrock AWS Model implements the interface to AWS Bedrock models """
+
+    def __init__(self, model_name=None, api_key=None, context_window=32768, max_output=10000, temperature=0.0, **kwargs):
+        super().__init__(**kwargs)
+
+        self.model_class = "BedrockAWSModel"
+        self.model_name = model_name
+        self.api_key = api_key
+        self.model_api_key_name = "BEDROCK_AWS_KEY"
+
+    def stream(self, prompt, add_context=None, add_prompt_engineering=None, inference_dict=None,
+                  api_key=None, skip_pe_override=False):
+
+        """ Executes stream inference on AWS Bedrock Model.
+
+        Only required input is text-based prompt, with optional
+        parameters to "add_context" passage that will be assembled using the prompt style in the
+        "add_prompt_engineering" parameter.  Optional inference_dict for temperature and max_tokens configuration,
+        and optional passing of api_key at time of inference.
+        """
+
+        logger.info(f"BedrockAWSModel - stream - {self.model_name}")
+
+        self.prompt = prompt
+
+        text_out = ""
+
+        if add_context:
+            self.add_context = add_context
+
+        if add_prompt_engineering:
+            self.add_prompt_engineering = add_prompt_engineering
+
+        if inference_dict:
+
+            if "temperature" in inference_dict:
+                self.temperature = inference_dict["temperature"]
+
+            if "max_tokens" in inference_dict:
+                self.target_requested_output_tokens = inference_dict["max_tokens"]
+
+        # api_key
+        if api_key:
+            self.api_key = api_key
+
+        if not self.api_key:
+            self.api_key = self._get_api_key(self.model_api_key_name)
+
+        if not self.api_key:
+            logger.warning("BedrockAWSModel - invoking Bedrock AWS AI Generative model with no api_key.")
+
+        #   call to preview hook (not implemented by default)
+        self.preview()
+
+        # default case - pass the prompt received without change
+        prompt_enriched = self.prompt
+
+        # new - change with openai v1 api
+        try:
+            from openai import OpenAI
+        except ImportError:
+            raise DependencyNotInstalledException("openai >= 1.0")
+
+        usage = {}
+        time_start = time.time()
+
+        if not self.model_name:
+            # default fallback for testing (hard-coded for now)
+            self.model_name = "openai.gpt-oss-120b-1:0"
+
+        try:
+            # build prompt
+            messages = self.prompt_engineer_chatgpt3(prompt_enriched, self.add_context, inference_dict)
+
+            client = OpenAI(
+                api_key=self.api_key,
+                base_url="https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
+            )
+
+            model_name = self.model_name
+
+            text_out = ""
+            prompt_tokens = 0
+            completion_tokens = 0
+            total_tokens = 0
+
+            stream_response = client.chat.completions.create(model=model_name,
+                messages=messages, stream=True, stream_options={"include_usage": True})
+
+            # implement streaming generator to yield chunk of tokens
+            for chunk in stream_response:
+
+                if len(chunk.choices) > 0:
+                    token = chunk.choices[0].delta.content or ""
+                    if not token:
+                        try:
+                            token = str(chunk.choices[0].delta.reasoning_content)
+                        except:
+                            token = ""
+
+                    text_out += token
+                    yield token
+
+                if hasattr(chunk, "usage"):
+
+                    if getattr(chunk, 'usage', None) is not None:
+
+                        try:
+                            prompt_tokens = chunk.usage.prompt_tokens
+                        except:
+                            pass
+
+                        try:
+                            completion_tokens = chunk.usage.completion_tokens
+                        except:
+                            pass
+
+                        try:
+                            total_tokens = chunk.usage.total_tokens
+                        except:
+                            pass
+
+            usage = {"input": prompt_tokens,
+                     "output": completion_tokens,
+                     "total": total_tokens,
+                     "metric": "tokens",
+                     "processing_time": time.time() - time_start}
+
+        except Exception as e:
+            # catch error
+            text_out = "/***ERROR***/"
+            usage = {"input":0, "output":0, "total":0, "metric": "tokens",
+                     "processing_time": time.time() - time_start}
+
+            logger.warning(f"BedrockAWSModel - model inference produced error - {e}")
+
+        output_response = {"llm_response": text_out, "usage": usage}
+
+        # output inference parameters
+        self.llm_response = text_out
+        self.usage = usage
+        self.logits = None
+        self.output_tokens = None
+        self.final_prompt = prompt_enriched
+
+        self.register()
+
+        return output_response
+
+    def inference(self, prompt, add_context=None, add_prompt_engineering=None, inference_dict=None,
+               api_key=None):
+
+        """ Executes inference on Bedrock AWS Model.
+
+        Only required input is text-based prompt, with optional
+        parameters to "add_context" passage that will be assembled using the prompt style in the
+        "add_prompt_engineering" parameter.  Optional inference_dict for temperature and max_tokens configuration,
+        and optional passing of api_key at time of inference.
+        """
+
+        self.prompt = prompt
+
+        if add_context:
+            self.add_context = add_context
+
+        if add_prompt_engineering:
+            self.add_prompt_engineering = add_prompt_engineering
+
+        if inference_dict:
+
+            if "temperature" in inference_dict:
+                self.temperature = inference_dict["temperature"]
+
+            if "max_tokens" in inference_dict:
+                self.target_requested_output_tokens = inference_dict["max_tokens"]
+
+        # api_key
+        if api_key:
+            self.api_key = api_key
+
+        if not self.api_key:
+            self.api_key = self._get_api_key(self.model_api_key_name)
+
+        if not self.api_key:
+            logger.error("BedrockAWSModel - invoking Bedrock AWS Generative model with no api_key.")
+
+        #   call to preview hook (not implemented by default)
+        self.preview()
+
+        # default case - pass the prompt received without change
+        prompt_enriched = self.prompt
+
+        try:
+            from openai import OpenAI
+        except ImportError:
+            logger.warning(f"BedrockAWSModel - could not load open ai sdk")
+
+        usage = {}
+        time_start = time.time()
+
+        try:
+
+            # build prompt
+            messages = self.prompt_engineer_chatgpt3(prompt_enriched, self.add_context, inference_dict)
+
+            client = OpenAI(
+                api_key=self.api_key,
+                base_url="https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
+            )
+
+            model_name = self.model_name
+
+            response = client.chat.completions.create(model=model_name, messages=messages, stream=False)
+
+            text_out = response.choices[0].message.content
+
+            usage = {"input": response.usage.prompt_tokens,
+                     "output": response.usage.completion_tokens,
+                     "total": response.usage.total_tokens,
+                     "metric": "tokens",
+                     "processing_time": time.time() - time_start}
+
+        except Exception as e:
+            # catch error
+            text_out = "/***ERROR***/"
+            usage = {"input": 0, "output": 0, "total": 0, "metric": "tokens",
+                     "processing_time": time.time() - time_start}
+
+            logger.warning(f"BedrockAWSModel - model inference produced error - {e}")
+
+        output_response = {"llm_response": text_out, "usage": usage}
+
+        # output inference parameters
+        self.llm_response = text_out
+        self.usage = usage
+        self.logits = None
+        self.output_tokens = None
+        self.final_prompt = prompt_enriched
+
+        self.register()
+
+        return output_response
+
+
+class GrokModel(OpenAIGenModel):
+
+    def __init__(self, model_name=None, api_key=None, context_window=200000,
+                 max_output=1000, temperature=0.7, **kwargs):
+        super().__init__(**kwargs)
+
+        self.model_class = "GrokModel"
+        self.model_name = model_name
+        self.api_key = api_key
+        self.model_api_key_name = "GROK_KEY"
+
+    def stream(self, prompt, add_context=None, add_prompt_engineering=None, inference_dict=None,
+                  api_key=None, skip_pe_override=False):
+
+        """ Executes stream inference on Grok Model.
+
+        Only required input is text-based prompt, with optional
+        parameters to "add_context" passage that will be assembled using the prompt style in the
+        "add_prompt_engineering" parameter.  Optional inference_dict for temperature and max_tokens configuration,
+        and optional passing of api_key at time of inference.
+        """
+
+        self.prompt = prompt
+
+        if add_context:
+            self.add_context = add_context
+
+        if add_prompt_engineering:
+            self.add_prompt_engineering = add_prompt_engineering
+
+        if inference_dict:
+
+            if "temperature" in inference_dict:
+                self.temperature = inference_dict["temperature"]
+
+            if "max_tokens" in inference_dict:
+                self.target_requested_output_tokens = inference_dict["max_tokens"]
+
+        # api_key
+        if api_key:
+            self.api_key = api_key
+
+        if not self.api_key:
+            self.api_key = self._get_api_key(self.model_api_key_name)
+
+        if not self.api_key:
+            logger.error("GrokModel - invoking Grok Generative model with no api key.")
+
+        #   call to preview hook (not implemented by default)
+        self.preview()
+
+        # default case - pass the prompt received without change
+        prompt_enriched = self.prompt
+
+        # new - change with openai v1 api
+        try:
+            from openai import OpenAI
+        except ImportError:
+            raise DependencyNotInstalledException("openai >= 1.0")
+
+        usage = {}
+        time_start = time.time()
+
+        if not self.model_name:
+            # default fallback safety (hard-coded for now)
+            self.model_name = "grok-4.6"
+
+        try:
+
+            # build prompt
+            messages = self.prompt_engineer_chatgpt3(prompt_enriched, self.add_context, inference_dict)
+
+            client = OpenAI(api_key=self.api_key, base_url="https://api.x.ai/v1")
+            model_name = self.model_name
+
+            text_out = ""
+            prompt_tokens = 0
+            completion_tokens = 0
+            total_tokens = 0
+
+            stream_response = client.chat.completions.create(model=model_name, messages=messages,
+                                                             stream=True,
+                                                             stream_options={"include_usage": True})
+
+            # implement streaming generator to yield chunk of tokens
+            for chunk in stream_response:
+
+                if len(chunk.choices) > 0:
+                    token = chunk.choices[0].delta.content or ""
+                    if not token:
+                        try:
+                            token = str(chunk.choices[0].delta.reasoning_content)
+                        except:
+                            token = ""
+
+                    text_out += token
+                    yield token
+
+                if hasattr(chunk, "usage"):
+
+                    if getattr(chunk, 'usage', None) is not None:
+
+                        try:
+                            prompt_tokens = chunk.usage.prompt_tokens
+                        except:
+                            pass
+
+                        try:
+                            completion_tokens = chunk.usage.completion_tokens
+                        except:
+                            pass
+
+                        try:
+                            total_tokens = chunk.usage.total_tokens
+                        except:
+                            pass
+
+            usage = {"input": prompt_tokens,
+                     "output": completion_tokens,
+                     "total": total_tokens,
+                     "metric": "tokens",
+                     "processing_time": time.time() - time_start}
+
+        except Exception as e:
+            # catch error
+            text_out = "/***ERROR***/"
+            usage = {"input":0, "output":0, "total":0, "metric": "tokens",
+                     "processing_time": time.time() - time_start}
+
+            logger.warning(f"GrokModel - Grok model inference produced error - {e}")
+
+        output_response = {"llm_response": text_out, "usage": usage}
+
+        # output inference parameters
+        self.llm_response = text_out
+        self.usage = usage
+        self.logits = None
+        self.output_tokens = None
+        self.final_prompt = prompt_enriched
+
+        self.register()
+
+        return output_response
+
+    def inference(self, prompt, add_context=None, add_prompt_engineering=None, inference_dict=None,
+               api_key=None):
+
+        """ Executes inference on Grok Model.
+
+        Only required input is text-based prompt, with optional
+        parameters to "add_context" passage that will be assembled using the prompt style in the
+        "add_prompt_engineering" parameter.  Optional inference_dict for temperature and max_tokens configuration,
+        and optional passing of api_key at time of inference.
+        """
+
+        self.prompt = prompt
+
+        if add_context:
+            self.add_context = add_context
+
+        if add_prompt_engineering:
+            self.add_prompt_engineering = add_prompt_engineering
+
+        if inference_dict:
+
+            if "temperature" in inference_dict:
+                self.temperature = inference_dict["temperature"]
+
+            if "max_tokens" in inference_dict:
+                self.target_requested_output_tokens = inference_dict["max_tokens"]
+
+            if "openai_client" in inference_dict:
+                self.openai_client = inference_dict["openai_client"]
+
+        # api_key
+        if api_key:
+            self.api_key = api_key
+
+        if not self.api_key:
+            self.api_key = self._get_api_key(self.model_api_key_name)
+
+        if not self.api_key:
+            logger.error("GrokModel - invoking Grok Generative model with no api_key.")
+
+        #   call to preview hook (not implemented by default)
+        self.preview()
+
+        # default case - pass the prompt received without change
+        prompt_enriched = self.prompt
+
+        # new - change with openai v1 api
+        try:
+            from openai import OpenAI
+        except ImportError:
+            raise DependencyNotInstalledException("openai >= 1.0")
+
+        usage = {}
+        time_start = time.time()
+
+        if not self.model_name:
+            self.model_name = "grok-4.6"
+
+        try:
+
+            # build prompt
+            messages = self.prompt_engineer_chatgpt3(prompt_enriched, self.add_context, inference_dict)
+
+            client = OpenAI(api_key=self.api_key,
+                            base_url="https://api.x.ai/v1")
+            model_name = self.model_name
+
+            response = client.chat.completions.create(model=model_name, messages=messages)
+
+            text_out = response.choices[0].message.content
+
+            usage = {"input": response.usage.prompt_tokens,
+                     "output": response.usage.completion_tokens,
+                     "total": response.usage.total_tokens,
+                     "metric": "tokens",
+                     "processing_time": time.time() - time_start}
+
+        except Exception as e:
+            # catch error
+            text_out = "/***ERROR***/"
+            usage = {"input": 0, "output": 0, "total": 0, "metric": "tokens",
+                     "processing_time": time.time() - time_start}
+
+            logger.warning(f"GrokModel - Grok model inference produced error - {e}")
+
+        output_response = {"llm_response": text_out, "usage": usage}
+
+        # output inference parameters
+        self.llm_response = text_out
+        self.usage = usage
+        self.logits = None
+        self.output_tokens = None
+        self.final_prompt = prompt_enriched
+
+        self.register()
+
+        return output_response
+
+
+class CerebrasModel(OpenAIGenModel):
+
+    """ Private Cloud access to Cerebras - API mirrors OpenAI """
+
+    def __init__(self, model_name=None, api_key=None, context_window=10000,
+                 max_output=1000, temperature=0.0, **kwargs):
+        super().__init__(**kwargs)
+
+        self.model_class = "CerebrasModel"
+
+        # default model: qwen-3.8-27b
+        if not model_name:
+            self.model_name = "qwen-3.8-27b"
+        else:
+            self.model_name = model_name
+
+        self.api_key = api_key
+        self.model_api_key_name = "CEREBRAS_KEY"
+
+    def stream(self, prompt, add_context=None, add_prompt_engineering=None, inference_dict=None,
+                  api_key=None, skip_pe_override=False):
+
+        """ Executes stream inference on Cerebras Model.
+
+        Only required input is text-based prompt, with optional
+        parameters to "add_context" passage that will be assembled using the prompt style in the
+        "add_prompt_engineering" parameter.  Optional inference_dict for temperature and max_tokens configuration,
+        and optional passing of api_key at time of inference.
+        """
+
+        self.prompt = prompt
+
+        if self.model_name:
+            if str(self.model_name).endswith("-cerebras"):
+                self.model_name = self.model_name[:-len("-cerebras")]
+
+        text_out = ""
+
+        if add_context:
+            self.add_context = add_context
+
+        if add_prompt_engineering:
+            self.add_prompt_engineering = add_prompt_engineering
+
+        if inference_dict:
+
+            if "temperature" in inference_dict:
+                self.temperature = inference_dict["temperature"]
+
+            if "max_tokens" in inference_dict:
+                self.target_requested_output_tokens = inference_dict["max_tokens"]
+
+        # api_key
+        if api_key:
+            self.api_key = api_key
+
+        if not self.api_key:
+            self.api_key = self._get_api_key(self.model_api_key_name)
+
+        if not self.api_key:
+            logger.error("CerebrasModel - invoking Cerebras Generative model with no api key.")
+
+        #   call to preview hook (not implemented by default)
+        self.preview()
+
+        # default case - pass the prompt received without change
+        prompt_enriched = self.prompt
+
+        try:
+            from cerebras.cloud.sdk import Cerebras
+        except ImportError:
+            logger.warning(f"CerebrasModel - could not find client SDK")
+
+        usage = {}
+        time_start = time.time()
+
+        try:
+
+            # build prompt
+            messages = self.prompt_engineer_chatgpt3(prompt_enriched, self.add_context, inference_dict)
+
+            from cerebras.cloud.sdk import Cerebras
+
+            # pass api key
+            client = Cerebras(
+                # This is the default and can be omitted
+                api_key=self.api_key  # os.environ.get("CEREBRAS_API_KEY")
+            )
+
+            model_name = self.model_name
+
+            text_out = ""
+            prompt_tokens = 0
+            completion_tokens = 0
+            total_tokens = 0
+            max_tokens = 32768
+
+            stream_response = client.chat.completions.create(model=model_name, messages=messages,
+                                                             stream=True,
+                                                             max_completion_tokens=max_tokens,
+                                                             temperature=1,
+                                                             top_p=0.95,
+                                                             reasoning_effort="low",
+                                                             stream_options={"include_usage": True}
+                                                             )
+
+            # implement streaming generator to yield chunk of tokens
+            for chunk in stream_response:
+
+                if len(chunk.choices) > 0:
+                    token = chunk.choices[0].delta.content or ""
+                    if not token:
+                        try:
+                            token = str(chunk.choices[0].delta.reasoning_content)
+                        except:
+                            token = ""
+
+                    if token:
+                        text_out += str(token)
+                        completion_tokens += 1
+                        yield str(token)
+
+                if hasattr(chunk, "usage"):
+
+                    if getattr(chunk, 'usage', None) is not None:
+
+                        try:
+                            prompt_tokens = chunk.usage.prompt_tokens
+                        except:
+                            pass
+
+                        try:
+                            completion_tokens = chunk.usage.completion_tokens
+                        except:
+                            pass
+
+                        try:
+                            total_tokens = chunk.usage.total_tokens
+                        except:
+                            pass
+
+            total_tokens = completion_tokens + prompt_tokens
+
+            usage = {"input": prompt_tokens,
+                     "output": completion_tokens,
+                     "total": total_tokens,
+                     "metric": "tokens",
+                     "processing_time": time.time() - time_start}
+
+        except Exception as e:
+            # catch error
+            text_out = "/***ERROR***/"
+            usage = {"input":0, "output":0, "total":0, "metric": "tokens",
+                     "processing_time": time.time() - time_start}
+
+            logger.warning(f"CerebrasModel - Cerebras model inference produced error - {e}")
+
+        output_response = {"llm_response": text_out, "usage": usage}
+
+        # output inference parameters
+        self.llm_response = text_out
+        self.usage = usage
+        self.logits = None
+        self.output_tokens = None
+        self.final_prompt = prompt_enriched
+
+        self.register()
+
+        return output_response
+
+    def inference(self, prompt, add_context=None, add_prompt_engineering=None, inference_dict=None,
+               api_key=None):
+
+        """ Executes inference on Cerebras Model.
+
+        Only required input is text-based prompt, with optional
+        parameters to "add_context" passage that will be assembled using the prompt style in the
+        "add_prompt_engineering" parameter.  Optional inference_dict for temperature and max_tokens configuration,
+        and optional passing of api_key at time of inference.
+        """
+
+        self.prompt = prompt
+
+        if self.model_name:
+            if str(self.model_name).endswith("-cerebras"):
+                self.model_name = self.model_name[:-len("-cerebras")]
+
+        if add_context:
+            self.add_context = add_context
+
+        if add_prompt_engineering:
+            self.add_prompt_engineering = add_prompt_engineering
+
+        if inference_dict:
+
+            if "temperature" in inference_dict:
+                self.temperature = inference_dict["temperature"]
+
+            if "max_tokens" in inference_dict:
+                self.target_requested_output_tokens = inference_dict["max_tokens"]
+
+        # api_key
+        if api_key:
+            self.api_key = api_key
+
+        if not self.api_key:
+            self.api_key = self._get_api_key(self.model_api_key_name)
+
+        if not self.api_key:
+            logger.error("CerebrasModel - invoking Cerebras Generative model with no api_key.")
+
+        #   call to preview hook (not implemented by default)
+        self.preview()
+
+        # default case - pass the prompt received without change
+        prompt_enriched = self.prompt
+
+        from cerebras.cloud.sdk import Cerebras
+
+        usage = {}
+        time_start = time.time()
+
+        try:
+
+            # build prompt
+            messages = self.prompt_engineer_chatgpt3(prompt_enriched, self.add_context, inference_dict)
+
+            # pass api key
+            client = Cerebras(api_key=self.api_key)
+
+            model_name = self.model_name
+
+            response = client.chat.completions.create(model=model_name, messages=messages)
+
+            text_out = response.choices[0].message.content
+
+            usage = {"input": response.usage.prompt_tokens,
+                     "output": response.usage.completion_tokens,
+                     "total": response.usage.total_tokens,
+                     "metric": "tokens",
+                     "processing_time": time.time() - time_start}
+
+        except Exception as e:
+            # catch error
+            text_out = "/***ERROR***/"
+            usage = {"input": 0, "output": 0, "total": 0, "metric": "tokens",
+                     "processing_time": time.time() - time_start}
+
+            logger.warning(f"CerebrasModel - Cerebras model inference produced error - {e}")
+
+        output_response = {"llm_response": text_out, "usage": usage}
+
+        # output inference parameters
+        self.llm_response = text_out
+        self.usage = usage
+        self.logits = None
+        self.output_tokens = None
+        self.final_prompt = prompt_enriched
+
+        self.register()
+
+        return output_response
+
+
+class AzureFoundryModel(BaseModel):
+
+    """ AzureFoundryModel class implements the Azure Foundry API. """
+
+    def __init__(self, model_name=None, api_key=None, context_window=8192,
+                 max_output=1000, temperature=0.0, **kwargs):
+
+        super().__init__(**kwargs)
+
+        self.model_class = "AzureFoundryModel"
+        self.model_category = "generative"
+        self.model_api_key_name = "AZURE_FOUNDRY_KEY"
+        self.api_key = api_key
+
+        self.llm_response = None
+        self.usage = None
+        self.logits = None
+        self.output_tokens = None
+        self.final_prompt = None
+
+        # strip "-foundry" identifier
+        if model_name.endswith("-azure"):
+            model_name = model_name[0:-len("-azure")]
+
+        self.model_name = model_name
+
+        self.error_message = ("\nUnable to connect to Azure Foundry Model. "
+                              "Please try again later.")
+
+        self.separator = "\n"
+
+        # assume input (50%) + output (50%)
+        self.max_total_len = context_window
+        self.max_input_len = int(context_window * 0.5)
+        self.llm_max_output_len = int(context_window * 0.5)
+
+        # inference settings
+        if temperature >= 0.0:
+            self.temperature = temperature
+        else:
+            self.temperature = 0.0
+
+        self.target_requested_output_tokens = max_output
+        self.add_prompt_engineering = False
+        self.add_context = ""
+        self.prompt = ""
+        self.context = ""
+
+        self.prompt_wrapper = None
+
+        # provides option to pass custom openai_client to
+        # model class at inference time
+        self.openai_client = None
+
+        if "model_card" in kwargs:
+            self.model_card = kwargs["model_card"]
+        else:
+            self.model_card = {}
+
+        logger.info(f"AzureFoundryModel - model name - {self.model_name}")
+
+        # azure_ai_endpoint | azure_ai_foundry_token
+        from llmware.configs import AzureFoundryConfig
+        self.azure_ai_endpoint = AzureFoundryConfig().get_endpoint()
+
+        if not api_key:
+            self.api_key = AzureFoundryConfig().get_token()
+
+        self.post_init()
+
+    def inference(self, prompt, add_context=None, add_prompt_engineering=None, inference_dict=None,
+                  api_key=None):
+
+        """ Executes inference on AzureFoundryModel """
+
+        self.prompt = prompt
+
+        if add_context:
+            self.add_context = add_context
+
+        if add_prompt_engineering:
+            self.add_prompt_engineering = add_prompt_engineering
+
+        if inference_dict:
+
+            if "temperature" in inference_dict:
+                self.temperature = inference_dict["temperature"]
+
+            if "max_tokens" in inference_dict:
+                self.target_requested_output_tokens = inference_dict["max_tokens"]
+
+        # api_key
+        if api_key:
+            self.api_key = api_key
+
+        if not self.api_key:
+            logger.error("AzureFoundryModel: invoking OpenAI-compatible Generative model with no api key.")
+
+        #   call to preview hook (not implemented by default)
+        self.preview()
+
+        # start change here
+
+        prompt_enriched = self.prompt_engineer(prompt,add_context,
+                                               inference_dict=inference_dict)
+
+        # new - change with openai v1 api
+        try:
+            from openai import OpenAI
+        except ImportError:
+            raise DependencyNotInstalledException("openai >= 1.0")
+
+        usage = {}
+        time_start = time.time()
+
+        # Configure the client to use the Azure Foundry service
+        client = OpenAI(base_url=self.azure_ai_endpoint, api_key=self.api_key)
+
+        if self.model_name.endswith("-azure"):
+            model_name = self.model_name[0:-(len("-azure"))]
+        else:
+            model_name = self.model_name
+
+        # call model
+        response = client.chat.completions.create(messages=[{"role": "user","content":prompt_enriched}],
+                                                  model=model_name,
+                                                  max_tokens=self.target_requested_output_tokens,
+                                                  stream=False
+                                                  )
+
+        text_out = response.choices[0].message.content
+
+        usage = {"input": response.usage.prompt_tokens,
+                 "output": response.usage.completion_tokens,
+                 "total": response.usage.total_tokens,
+                 "metric": "tokens",
+                 "processing_time": time.time() - time_start}
+
+        output_response = {"llm_response": text_out, "usage": usage}
+
+        # output inference parameters
+        self.llm_response = text_out
+        self.usage = usage
+        self.logits = None
+        self.output_tokens = None
+        self.final_prompt = prompt_enriched
+
+        self.register()
+
+        return output_response
+
+    def stream(self, prompt, add_context=None, add_prompt_engineering=None, inference_dict=None,
+                  api_key=None, skip_pe_override=False):
+
+        """ Executes stream inference on Azure Foundry Model with OpenAI-compatible API. """
+
+        self.prompt = prompt
+
+        if add_context:
+            self.add_context = add_context
+
+        if add_prompt_engineering:
+            self.add_prompt_engineering = add_prompt_engineering
+
+        if inference_dict:
+
+            if "temperature" in inference_dict:
+                self.temperature = inference_dict["temperature"]
+
+            if "max_tokens" in inference_dict:
+                self.target_requested_output_tokens = inference_dict["max_tokens"]
+
+        if self.model_name.endswith("-azure"):
+            model_name = self.model_name[0:-(len("-azure"))]
+        else:
+            model_name = self.model_name
+
+        # api_key
+        if api_key:
+            self.api_key = api_key
+
+        #   call to preview hook (not implemented by default)
+        self.preview()
+
+        # default case - pass the prompt received without change
+        # prompt_enriched = self.prompt
+
+        prompt_enriched = self.prompt_engineer(prompt,add_context,
+                                               inference_dict=inference_dict)
+
+        logger.info(f"AzureFoundryModel - stream - created prompt - starting stream")
+
+        # new - change with openai v1 api
+        try:
+            from openai import OpenAI
+        except ImportError:
+            raise DependencyNotInstalledException("openai >= 1.0")
+
+        usage = {}
+        time_start = time.time()
+
+        no_url_msg = "Can not connect to service"
+
+        if not self.azure_ai_endpoint:
+            logger.warning(f"AzureFoundryModel - could not find endpoint")
+            return None
+
+        if not (str(self.azure_ai_endpoint).startswith("http") or str(self.azure_ai_endpoint).startswith("https")):
+            logger.warning(f"AzureFoundryModel - endpoint not valid - {self.azure_ai_endpoint} - endpoint "
+                           f"should start with 'http' or 'https'")
+            return None
+
+        # Configure the client to use the local Foundry service
+        client = OpenAI(base_url=self.azure_ai_endpoint, api_key=self.api_key)
+
+        # Set the model to use and generate a streaming response
+        stream = client.chat.completions.create(
+            model=model_name,
+            messages=[{"role": "user", "content": prompt_enriched}],
+            # messages=prompt_enriched,
+            stream=True,
+            max_tokens=self.target_requested_output_tokens
+        )
+
+        text_out = ""
+        prompt_tokens = 0
+        completion_tokens = 0
+
+        # Print the streaming response
+        for chunk in stream:
+            if chunk:
+                if len(chunk.choices) > 0:
+                    if chunk.choices[0].delta.content is not None:
+                        token = chunk.choices[0].delta.content or ""
+                        text_out += token
+                        yield token
+
+        usage = {"input": prompt_tokens,
+                 "output": completion_tokens,
+                 "total": prompt_tokens + completion_tokens,
+                 "metric": "tokens",
+                 "processing_time": time.time() - time_start}
+
+        output_response = {"llm_response": text_out, "usage": usage}
+
+        # output inference parameters
+        self.llm_response = text_out
+        self.usage = usage
+        self.logits = None
+        self.output_tokens = None
+        self.final_prompt = prompt_enriched
+
+        self.register()
+
+        return output_response
+
+
+def openai_stream_response_wrapper(model, prompt=None, inference_dict=None,
+                                   messages=None):
+
+    """ Generator function that wraps the model output and yields
+    OpenAI compatible streamed output """
+
+    r = random.randint(1000000, 9999999)
+    text_output = ""
+    token_counter = 0
+
+    if not inference_dict:
+        inference_dict = {}
+
+    if not prompt and not messages:
+        logger.warning("No prompt or message received")
+        return {}
+
+    if messages and not prompt:
+
+        prompt = ""
+        system_instruction = ""
+        # unpack messages to build prompt
+        for msg in messages:
+            if "role" in msg:
+                role = msg.get("role", "")
+                content = msg.get("content", "")
+
+                if role == "system":
+                    system_instruction += content + "\n"
+
+                if role == "user":
+                    prompt += content + "\n"
+
+        inference_dict.update({"system_instruction": system_instruction})
+
+    for token in model.stream(prompt, inference_dict=inference_dict):
+
+        text_output += token
+        token_counter += 1
+
+        choices = []
+        choices.append({"index": 0,
+                        # "delta": {"content": token},
+                        "delta": {"role": "assistant", "content": token},
+                        "finish_reason": None})
+
+        openai_response = {"id": "chatcmpl-" + str(1234567),
+                           "object": "chat.completion.chunk",
+                           "created": str(r),
+                           "service_tier": "default",
+                           "system_fingerprint": None,
+                           "model": model.model_name,
+                           "choices": choices,
+                           "obfuscation": "sdfsdfs"}
+
+        openai_response_json = f"data: {json.dumps(openai_response)}\n\n"
+
+        yield openai_response_json
+
+    final_response = {"llm_response": text_output,"usage": {}}
+    return {"response": final_response}
+
