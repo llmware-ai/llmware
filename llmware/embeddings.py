@@ -25,7 +25,7 @@ from importlib import util
 import importlib
 
 from llmware.configs import (LLMWareConfig, MongoConfig, MilvusConfig, PostgresConfig, RedisConfig,
-                             PineconeConfig, QdrantConfig, Neo4jConfig, LanceDBConfig, ChromaDBConfig, VectorDBRegistry,
+                             PineconeConfig, QdrantConfig, Neo4jConfig, LanceDBConfig, DuckDBConfig, ChromaDBConfig, VectorDBRegistry,
                              LLMWareException, DependencyNotInstalledException, ModelNotFoundException)
 
 from llmware.resources import CollectionRetrieval, CollectionWriter, Status
@@ -43,6 +43,9 @@ GLOBAL_CHROMADB_IMPORT = False
 
 lancedb = None
 GLOBAL_LANCEDB_IMPORT = False
+
+duckdb = None
+GLOBAL_DUCKDB_IMPORT = False
 
 faiss = None
 GLOBAL_FAISS_IMPORT = False
@@ -1039,6 +1042,183 @@ class EmbeddingLanceDB:
     def delete_index(self):
 
         self.db.drop_table(self.collection_name)
+
+        # remove emb key - 'unset' the blocks in the text collection
+        self.utils.unset_text_index()
+
+        return 1
+
+
+class EmbeddingDuckDB:
+
+    """Implements the vector database DuckDB.
+
+    ``EmbeddingDuckDB`` implements the interface to an embedded ``DuckDB`` database, using fixed-size
+    ``FLOAT[n]`` array columns and cosine distance for similarity search. It is used by the ``EmbeddingHandler``.
+    No server is required - the database is a local file (see ``DuckDBConfig``).
+
+    Parameters
+    ----------
+    library : object
+        A ``Library`` object.
+
+    model : object
+        A model object. See :mod:`models` for available models.
+
+    model_name : str, default=None
+        Name of the model.
+
+    embedding_dims : int, default=None
+        Dimension of the embedding.
+
+    Returns
+    -------
+    embedding_duckdb : EmbeddingDuckDB
+        A new ``EmbeddingDuckDB`` object.
+    """
+
+    def __init__(self, library, model=None, model_name=None, embedding_dims=None):
+
+        global GLOBAL_DUCKDB_IMPORT
+        if not GLOBAL_DUCKDB_IMPORT:
+            if util.find_spec("duckdb"):
+
+                try:
+                    global duckdb
+                    duckdb = importlib.import_module("duckdb")
+                    GLOBAL_DUCKDB_IMPORT = True
+                except:
+                    raise LLMWareException(message="Exception: could not load duckdb module.")
+
+            else:
+                raise LLMWareException(message="Exception: need to import duckdb to use this class - "
+                                               "e.g., 'pip3 install duckdb'.")
+
+        # end dynamic import here
+
+        self.db_path = DuckDBConfig().get_config("db_path")
+        self.library = library
+        self.library_name = self.library.library_name
+        self.account_name = self.library.account_name
+
+        if not model and not model_name:
+            raise ModelNotFoundException("no-model-or-model-name-provided")
+
+        self.model = model
+        self.model_name = model_name
+        self.embedding_dims = embedding_dims
+
+        if self.model:
+            self.model_name = self.model.model_name
+            self.embedding_dims = model.embedding_dims
+
+        self.embedding_dims = int(self.embedding_dims)
+
+        if self.db_path != ":memory:":
+            os.makedirs(os.path.dirname(os.path.abspath(self.db_path)), exist_ok=True)
+
+        try:
+            self.db = duckdb.connect(self.db_path)
+        except Exception as e:
+            raise LLMWareException(message=f"Exception - could not connect to DuckDB at {self.db_path} - {e}")
+
+        self.utils = _EmbeddingUtils(library_name=self.library_name,
+                                     model_name=self.model_name,
+                                     account_name=self.account_name,
+                                     db_name="duckdb",
+                                     embedding_dims=self.embedding_dims)
+
+        self.collection_name = self.utils.create_safe_collection_name()
+        self.collection_key = self.utils.create_db_specific_key()
+
+        # table name is derived from the library/model names, so it is quoted as an identifier
+        self.table = '"' + self.collection_name.replace('"', '""') + '"'
+
+        self.db.execute(f"CREATE TABLE IF NOT EXISTS {self.table} "
+                        f"(id VARCHAR PRIMARY KEY, vector FLOAT[{self.embedding_dims}])")
+
+    def create_new_embedding(self, doc_ids=None, batch_size=500):
+
+        all_blocks_cursor, num_of_blocks = self.utils.get_blocks_cursor(doc_ids=doc_ids)
+
+        status = Status(self.library.account_name)
+        status.new_embedding_status(self.library.library_name, self.model_name, num_of_blocks)
+
+        embeddings_created = 0
+        current_index = 0
+        finished = False
+
+        while not finished:
+            block_ids, sentences = [], []
+
+            for i in range(batch_size):
+                block = all_blocks_cursor.pull_one()
+
+                if not block:
+                    finished = True
+                    break
+
+                text_search = block["text_search"].strip()
+                if not text_search:
+                    continue
+
+                block_ids.append(str(block["_id"]))
+                sentences.append(text_search)
+
+            if len(sentences) > 0:
+
+                vectors = self.model.embedding(sentences)
+
+                try:
+                    rows = [(block_id, np.asarray(vector, dtype=np.float32).tolist())
+                            for block_id, vector in zip(block_ids, vectors)]
+
+                    # upsert, so re-embedding the same block replaces rather than duplicates
+                    self.db.executemany(f"INSERT OR REPLACE INTO {self.table} VALUES (?, ?)", rows)
+
+                except Exception as e:
+                    raise LLMWareException(message=f"Exception: DuckDB - {e} - table - {self.collection_name}")
+
+                current_index = self.utils.update_text_index(block_ids, current_index)
+
+                embeddings_created += len(sentences)
+                status.increment_embedding_status(self.library.library_name, self.model_name, len(sentences))
+
+                logger.info(f"update: embedding_handler - DuckDB - Embeddings Created: "
+                            f"{embeddings_created} of {num_of_blocks}")
+
+        embedding_summary = self.utils.generate_embedding_summary(embeddings_created)
+
+        logger.info(f"update: EmbeddingHandler - DuckDB - embedding_summary - {embedding_summary}")
+
+        return embedding_summary
+
+    def search_index(self, query_embedding_vector, sample_count=10):
+
+        try:
+            query_vector = np.asarray(query_embedding_vector, dtype=np.float32).tolist()
+
+            results = self.db.execute(
+                f"SELECT id, array_cosine_distance(vector, ?::FLOAT[{self.embedding_dims}]) AS distance "
+                f"FROM {self.table} ORDER BY distance ASC LIMIT ?",
+                [query_vector, int(sample_count)]).fetchall()
+
+        except Exception as e:
+            raise LLMWareException(message=f"Exception: DuckDB - {e}")
+
+        block_list = []
+
+        for _id, distance in results:
+            block_result_list = self.utils.lookup_text_index(_id)
+
+            for block in block_result_list:
+                block_list.append((block, distance))
+
+        return block_list
+
+    def delete_index(self):
+
+        self.db.execute(f"DROP TABLE IF EXISTS {self.table}")
 
         # remove emb key - 'unset' the blocks in the text collection
         self.utils.unset_text_index()

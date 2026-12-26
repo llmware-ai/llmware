@@ -69,6 +69,7 @@ setup(
         'chromadb': ['chromadb>=0.4.22'],
         'pinecone': ['pinecone-client==3.0.0'],
         'lancedb': ['lancedb==0.5.0'],
+        'duckdb': ['duckdb>=1.0.0'],
         'qdrant': ['qdrant-client==1.7.0'],
         'whisper': ['soundfile>=0.12.0', 'soxr>=0.5.0'],
         'postgres': ['psycopg-binary==3.1.17', 'psycopg==3.1.17', 'pgvector==0.2.4'],
