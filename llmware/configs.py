@@ -81,7 +81,7 @@ class LLMWareConfig:
            "tmp_path_name": "tmp" + os.sep}
 
     # note: two alias for postgres vector db - "postgres" and "pg_vector" are the same
-    _supported = {"vector_db": ["chromadb", "neo4j", "milvus", "pg_vector", "postgres", "redis", "pinecone", "faiss", "qdrant", "mongo_atlas","lancedb"],
+    _supported = {"vector_db": ["chromadb", "neo4j", "milvus", "pg_vector", "postgres", "redis", "pinecone", "faiss", "qdrant", "mongo_atlas","lancedb","duckdb"],
                   "collection_db": ["mongo", "postgres", "sqlite"],
                   "table_db": ["postgres", "sqlite"]}
 
@@ -483,6 +483,7 @@ class VectorDBRegistry:
                       "redis": {"module": "llmware.embeddings", "class": "EmbeddingRedis"},
                       "neo4j": {"module": "llmware.embeddings", "class": "EmbeddingNeo4j"},
                       "lancedb": {"module": "llmware.embeddings", "class": "EmbeddingLanceDB"},
+                      "duckdb": {"module": "llmware.embeddings", "class": "EmbeddingDuckDB"},
                       "faiss": {"module": "llmware.embeddings", "class": "EmbeddingFAISS"},
                       "pinecone": {"module": "llmware.embeddings", "class": "EmbeddingPinecone"},
                       "mongo_atlas": {"module": "llmware.embeddings", "class": "EmbeddingMongoAtlas"}
@@ -760,6 +761,23 @@ class LanceDBConfig:
         if name in cls._conf:
             return cls._conf[name]
         raise ConfigKeyException(name)
+    @classmethod
+    def set_config(cls, name, value):
+        cls._conf[name] = value
+
+
+class DuckDBConfig:
+
+    """Configuration object for DuckDB - 'db_path' is a local file path, or ':memory:' for a transient database"""
+
+    _conf = {"db_path": os.path.join(LLMWareConfig().get_library_path(), "duckdb", "llmware_vectors.duckdb")}
+
+    @classmethod
+    def get_config(cls, name):
+        if name in cls._conf:
+            return cls._conf[name]
+        raise ConfigKeyException(name)
+
     @classmethod
     def set_config(cls, name, value):
         cls._conf[name] = value
