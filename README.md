@@ -800,7 +800,7 @@ LLMWareConfig().set_vector_db("postgres")
 
 <details>
 <summary><b>Mix-and-Match</b>: LLMWare supports 3 text collection databases (Mongo, Postgres, SQLite) and 
-10 vector databases (Milvus, PGVector-Postgres, Neo4j, Redis, Mongo-Atlas, Qdrant, Faiss, LanceDB, ChromaDB and Pinecone)  </summary>
+11 vector databases (Milvus, PGVector-Postgres, Neo4j, Redis, Mongo-Atlas, Qdrant, Faiss, LanceDB, DuckDB, ChromaDB and Pinecone)  </summary>
 
 ```bash
 # scripts to deploy other options
@@ -830,7 +830,7 @@ For complete history of release notes, please open the Change log tab.
 - Linux - support Ubuntu 20+  (glibc 2.31+)   
 - If you need support for another Linux version, please raise an issue - we will prioritize testing and ensure support.    
 
-**Supported Vector Databases**: Milvus, Postgres (PGVector), Neo4j, Redis, LanceDB, ChromaDB, Qdrant, FAISS, Pinecone, Mongo Atlas Vector Search
+**Supported Vector Databases**: Milvus, Postgres (PGVector), Neo4j, Redis, LanceDB, DuckDB, ChromaDB, Qdrant, FAISS, Pinecone, Mongo Atlas Vector Search
 
 **Supported Text Index Databases**: MongoDB, Postgres, SQLite  
 

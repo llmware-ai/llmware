@@ -18,6 +18,7 @@ llmware supports the following vector databases:
   - Redis - `redis`  
   - Neo4j - `neo4j`  
   - LanceDB - `lancedb`  
+  - DuckDB - `duckdb`  
   - FAISS - `faiss`  
   - Mongo-Atlas - `mongo-atlas`  
   - Pinecone  - `pinecone`  
@@ -43,7 +44,7 @@ To select a vector database in llmware is generally done is one of two ways:
 
 #  Install Vector DB  
 
-No-install options:  chromadb, lancedb, faiss, and milvus-lite  
+No-install options:  chromadb, lancedb, duckdb, faiss, and milvus-lite  
 
 API-based options:  mongo-atlas, pinecone
 
@@ -102,7 +103,7 @@ ChromaDBConfig().set_config("persistent_path", "/new/local/path")
 ```
 
 Configuration objects are provided for the following vector DB:  `MilvusConfig`, `ChromaDBConfig`, `QdrantConfig`, 
-`Neo4jConfig`, `LanceDBConfig`, `PineConeConfig`, `MongoConfig`, `PostgresConfig`.  
+`Neo4jConfig`, `LanceDBConfig`, `DuckDBConfig`, `PineConeConfig`, `MongoConfig`, `PostgresConfig`.  
 
 For 'out-of-the-box' testing and development, for most use cases, you will not need to change these configs.  
 
