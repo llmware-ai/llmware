@@ -1091,9 +1091,42 @@ class GGUFConfigs:
     def get_sampling_params(cls):
         return cls._conf_sampling_params
 
+    @classmethod
+    def set_intel_vulkan_gpu_on(cls):
+
+        """ Sets the llama cpp backend to Intel Vulkan GPU """
+
+        cls.set_config("windows_x86_lib", "gguf_win_intel_vulkan")
+
+        # Additional GGML parameter settings needed for Intel Vulkan
+        os.environ["GGML_VK_DISABLE_COOPMAT"] = "1"
+        os.environ["GGML_VK_DISABLE_COOPMAT2"] = "1"
+        os.environ["GGML_VK_FORCE_MMVQ"] = "1"
+
+    @classmethod
+    def set_intel_vulkan_gpu_off(cls):
+
+        """ Turns off the Intel Vulkan GPU backend and returns to the default
+        CPU gguf_win_x86 """
+
+        cls.set_config("windows_x86_lib", "gguf_win_x86")
+
+    @classmethod
+    def set_amd_vulkan_gpu_on(cls):
+
+        """ Sets the llama cpp backend to AMD Vulkan GPU """
+
+        cls.set_config("windows_x86_lib", "gguf_win_amd_vulkan")
+
+    @classmethod
+    def set_amd_vulkan_gpu_off(cls):
+
+        """ Turns off AMD Vulkan GPU backend and returns to CPU-based gguf_win_x86 """
+
+        cls.set_config("windows_x86_lib", "gguf_win_x86")
+
 
 #               *** WHISPER CPP CONFIGS START HERE ***
-
 
 class whisper_token_data(ctypes.Structure):
     _fields_ = [
