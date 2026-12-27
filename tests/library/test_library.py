@@ -8,9 +8,33 @@
 
 import os
 import tempfile
+from types import SimpleNamespace
+from unittest.mock import call, patch
+
 from llmware.configs import LLMWareConfig
 from llmware.library import Library, LibraryCatalog
+from llmware.parsers import ImageParser, Parser
 from llmware.setup import Setup
+
+
+def test_library_ocr_skips_windows_metafiles(tmp_path, monkeypatch):
+    monkeypatch.setitem(LLMWareConfig._base_fp, "home_path", str(tmp_path))
+    parser = Parser()
+    parser.library = SimpleNamespace(library_name="images", image_path=str(tmp_path))
+    blocks = [
+        {"external_files": name, "doc_ID": 1, "block_ID": i, "_id": i}
+        for i, name in enumerate(["first.png", "chart.EMF", "logo.wmf", "last.tiff"])
+    ]
+
+    with patch("llmware.parsers.CollectionRetrieval") as retrieval, \
+            patch("importlib.util.find_spec"), patch.object(ImageParser, "process_ocr") as ocr:
+        retrieval.return_value.filter_by_key.return_value = blocks
+        parser.ocr_images_in_library(realtime_progress=False)
+
+    assert ocr.call_args_list == [
+        call(str(tmp_path), "first.png", preserve_spacing=False),
+        call(str(tmp_path), "last.tiff", preserve_spacing=False),
+    ]
 
 
 def test_core_library_functions():
