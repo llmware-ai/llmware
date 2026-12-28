@@ -488,16 +488,17 @@ class Prompt:
     def add_source_document(self, input_fp,input_fn, query=None):
 
         """ Attach a document directly to a prompt object by passing the folder path and file name of the source
-        document, and an optional query filter. """
+        document, and an optional query filter. If no chunks match, keep the parsed document. """
 
         #   example:  intended for use to rapidly parse and add a document (of any type) from local file to a prompt
 
         output = Parser().parse_one(input_fp,input_fn)
 
         # run in memory filtering to sub-select from document only items matching query
-        if query:
-            if output:
-                output = Utilities().fast_search_dicts(query, output, remove_stop_words=True)
+        if query and output:
+            matches = Utilities().fast_search_dicts(query, output, remove_stop_words=True)
+            if matches:
+                output = matches
 
         if not output: output = []
 
