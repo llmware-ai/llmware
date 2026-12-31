@@ -38,6 +38,10 @@ To parse into a Library, there is the very useful convenience methods, "add_file
 collate and route the files within a selected folder path, check for duplicate files, execute the parsing,
 text chunking and insertion into the database, and update all of the Library state automatically.
 
+When processing extracted images, `Library.run_ocr_on_images()` skips Windows metafiles
+(`.emf` and `.wmf`, case-insensitive) because Tesseract cannot read them. The original image
+blocks stay in the library. With `realtime_progress=True`, the log identifies each skipped file.
+
 Libraries are the main index constructs that are used in executing a Query.   Pass the library object when
 constructing the Query object, and then all retrievals (text, semantic and hybrid) will be executed against
 the content in that Library only.

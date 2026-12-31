@@ -3463,8 +3463,8 @@ class Parser:
 
         """ Assumes that a Library is passed in the Parser constructor, and that the Library already contains
         some parsed content with at least some images found.   This method will identify the images extracted
-        across the entire library, and then run an OCR against each image looking for text to extract, apply
-        text chunking rules, and then save the new OCR-extracted text in the library database.
+        across the entire library, skip Windows metafiles (EMF and WMF), and run OCR on the remaining
+        images. It applies text chunking rules before optionally saving the text in the library database.
 
         Output, by default, is verbose and displays real-time progress from the OCR to be able to evaluate the
         quality before confirming `add_to_library = True`.   To remove the verbose screen output, set
@@ -3503,6 +3503,12 @@ class Parser:
 
             #   "external_files" points to the image name that will be found in the image_path above for the library
             img_name = block["external_files"]
+
+            # Office documents can contain vector metafiles that Tesseract cannot rasterize.
+            if img_name.lower().endswith((".emf", ".wmf")):
+                if realtime_progress:
+                    logger.info("Skipping Windows metafile during OCR: %s", img_name)
+                continue
 
             #   each doc_ID is unique for the library collection
             doc_id = block["doc_ID"]
