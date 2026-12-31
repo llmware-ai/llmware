@@ -1,4 +1,4 @@
-# Copyright 2023-2026 llmware
+# Copyright 2023-2027 llmware
 
 # Licensed under the Apache License, Version 2.0 (the "License"); you
 # may not use this file except in compliance with the License.  You
@@ -37,6 +37,8 @@ except:
     COLOR_YELLOW = ""
     COLOR_GREEN = ""
     COLOR_BLUE = ""
+
+logger = logging.getLogger(__name__)
 
 
 class CustomFormatter(logging.Formatter):
@@ -319,7 +321,7 @@ class LLMWareConfig:
         os.chmod(prompt_path, 0o777)
         os.chmod(tmp_path, 0o777)
 
-        return 0
+        return True
 
     @classmethod
     def create_new_account(cls, account_name):
@@ -333,7 +335,7 @@ class LLMWareConfig:
         new_account_path = os.path.join(library_path, account_name)
         os.mkdir(new_account_path)
 
-        return 0
+        return True
 
     @classmethod
     def get_db_uri_string(cls):
@@ -690,7 +692,6 @@ class PostgresConfig:
 
         # canonical simple format of postgres uri string
         input_collection_db_path = f"postgresql://postgres@{host}:{port}/{db_name}"
-        # print("update: postgres get_uri_string - ", input_collection_db_path)
 
         return input_collection_db_path
 
@@ -858,7 +859,7 @@ class AWSS3Config:
     """Configuration object for AWS S3"""
 
     _conf = {"access_key": os.environ.get("USER_MANAGED_S3_ACCESS_KEY", ""),
-             "secret_key": os.environ.get("USER_MANAGED_S#_SECRET_KEY", "")}
+             "secret_key": os.environ.get("USER_MANAGED_S3_SECRET_KEY", "")}
 
     @classmethod
     def get_config(cls, name):
@@ -1231,6 +1232,42 @@ class OpenAIConfig:
     def set_azure_strip_dot(cls, setting):
         if isinstance(setting,bool):
             cls._azure_strip_dot = setting
+
+
+class AzureFoundryConfig:
+
+    """Configuration object for AzureFoundry - primarily for configuring Azure Foundry credentials. """
+
+    _conf = {"azure_ai_endpoint": "",
+             "azure_ai_foundry_token": ""}
+
+    @classmethod
+    def set_endpoint(cls, endpoint_value):
+        cls.set_config("azure_ai_endpoint", endpoint_value)
+
+    @classmethod
+    def get_endpoint(cls):
+        return cls.get_config("azure_ai_endpoint")
+
+    @classmethod
+    def set_token(cls, token_value):
+        cls.set_config("azure_ai_foundry_token", token_value)
+
+    @classmethod
+    def get_token(cls):
+        return cls.get_config("azure_ai_foundry_token")
+
+    @classmethod
+    def get_config(cls, name):
+        if name in cls._conf:
+            return cls._conf[name]
+        logger.warning(f"AzureFoundryConfig - {name} not found")
+        return ""
+
+    @classmethod
+    def set_config(cls, name, value):
+        cls._conf[name] = value
+        return True
 
 
 class LLMWareException(Exception):

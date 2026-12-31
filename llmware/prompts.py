@@ -1,4 +1,4 @@
-# Copyright 2023-2026 llmware
+# Copyright 2023-2027 llmware
 
 # Licensed under the Apache License, Version 2.0 (the "License"); you
 # may not use this file except in compliance with the License.  You
@@ -2031,6 +2031,7 @@ class HumanInTheLoop:
                 update_dict.update({"change_log": change_log})
 
         # save and update records
+        f = {}
         confirmation = PromptState(self).update_records(prompt_id,f,update_dict)
 
         return confirmation
