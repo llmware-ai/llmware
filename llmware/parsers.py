@@ -4553,48 +4553,24 @@ class TextParser:
     def csv_file_handler (self, dir_fp,sample_file, interpret_as_table=True, delimiter=",",
                           encoding='utf-8-sig',errors='ignore', batch_size=1, separator="\t"):
 
-        """ Parse .csv or .tsv file - depending upon separator, e.g., ',' or '\t' """
+        """ Parse CSV or TSV rows into batches of up to batch_size rows, as tables or text. """
 
         ft = sample_file.split(".")[-1].lower()
         if ft == "tsv":
             delimiter = "\t"
 
-        # will split the table by rows and columns (\n for rows and ',' for cells in row)
-        t = Utilities.file_load(os.path.join(dir_fp,sample_file),
-                                delimiter=delimiter, encoding=encoding, errors=errors)
+        rows = Utilities.file_load(os.path.join(dir_fp, sample_file),
+                                   delimiter=delimiter, encoding=encoding, errors=errors)
 
-        tables_out= []
+        batches = []
+        for start in range(0, len(rows), batch_size):
+            batch = rows[start:start + batch_size]
+            if interpret_as_table:
+                batches.append(batch)
+            else:
+                batches.append("".join(separator.join(row) + "\n" for row in batch))
 
-        if len(t) < batch_size:
-            tables_out = [t]
-        else:
-            table_chunks = len(t) // batch_size
-
-            if batch_size > table_chunks * len(t):
-                # there is a remainder, so create one additional partial chunk with last set of rows
-                table_chunks += 1
-
-            starter = 0
-            increment = 0
-
-            for x in range(0,table_chunks):
-                starter = starter + increment
-                increment = min(len(t)-starter, batch_size)
-                stopper = starter + increment
-
-                if interpret_as_table:
-                    tmp= t[starter:stopper]
-                else:
-                    tmp = ""
-                    for x in range(starter, stopper):
-                        for y in range(0,len(t[x])):
-                            tmp += str(t[x][y]) + separator
-                        tmp = tmp[:-len(separator)]
-                        tmp += "\n"
-
-                tables_out.append(tmp)
-
-        return tables_out
+        return batches
 
 
 class WikiParser:
