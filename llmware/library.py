@@ -202,8 +202,7 @@ class Library:
                              #  track embedding status - each embedding tracked as new dict in list
                              #  --by default, when library created, no embedding in place
 
-                             "embedding": [{"embedding_status": "no", "embedding_model": "none", "embedding_db": "none",
-                                            "embedded_blocks":0, "embedding_dims":0, "time_stamp": "NA"}],
+                             "embedding": CollectionWriter.default_embedding_record(),
 
                              # knowledge graph
                              # deprecated in 0.5.0 -> will be removed in upcoming releases

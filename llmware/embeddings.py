@@ -337,6 +337,9 @@ class _EmbeddingUtils:
 
         """Removes embedding key flag for library, e.g., 'unsets' a group of blocks in text index """
 
+        if not self.collection_key:
+            self.create_db_specific_key()
+
         cw = CollectionWriter(self.library_name, account_name=self.account_name)
         cw.unset_embedding_flag(self.collection_key)
 

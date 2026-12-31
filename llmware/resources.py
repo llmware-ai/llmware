@@ -282,6 +282,12 @@ class CollectionWriter:
         """Deletes single record by key and matching value"""
         return self._writer.delete_record_by_key(key, value)
 
+    @staticmethod
+    def default_embedding_record():
+        """Return a fresh embedding list for a library with no installed embeddings."""
+        return [{"embedding_status": "no", "embedding_model": "none", "embedding_db": "none",
+                 "embedded_blocks": 0, "embedding_dims": 0, "time_stamp": "NA"}]
+
     def update_library_card(self, library_name, update_dict, lib_card, delete_record=False):
 
         """Special update method to handle library card updates"""
@@ -491,11 +497,11 @@ class MongoWriter:
                     else:
                         inserted_list.append(emb_records)
 
-            if not merged_embedding_update:
+            if not merged_embedding_update and not delete_record:
                 embedding_list.append(update_dict["embedding"])
                 embedding_update_dict = {"embedding": embedding_list}
             else:
-                embedding_update_dict = {"embedding": inserted_list}
+                embedding_update_dict = {"embedding": inserted_list or CollectionWriter.default_embedding_record()}
 
             self.collection.update_one(f, {"$set": embedding_update_dict})
 
@@ -1830,12 +1836,12 @@ class PGWriter:
                 else:
                     inserted_list.append(emb_records)
 
-        if not merged_embedding_update:
+        if not merged_embedding_update and not delete_record:
             embedding_list.append(new_value)
 
             output = embedding_list
         else:
-            output = inserted_list
+            output = inserted_list or CollectionWriter.default_embedding_record()
 
         return output
 
@@ -1917,10 +1923,10 @@ class PGWriter:
         """To complete deletion of an embedding, remove the json embedding_key from the text collection"""
 
         sql_instruction = f"UPDATE {self.library_name} " \
-                          f"SET embedding_flags = embedding_flags - {embedding_key}" \
-                          f"WHERE embedding_flags->>{embedding_key} IS NOT NULL"
+                          f"SET embedding_flags = embedding_flags - %s::text " \
+                          f"WHERE embedding_flags ? %s"
 
-        self.conn.cursor().execute(sql_instruction)
+        self.conn.cursor().execute(sql_instruction, (embedding_key, embedding_key))
         self.conn.commit()
         self.conn.close()
 
@@ -2929,12 +2935,12 @@ class SQLiteWriter:
                 else:
                     inserted_list.append(emb_records)
 
-        if not merged_embedding_update:
+        if not merged_embedding_update and not delete_record:
             embedding_list.append(new_value)
 
             output = embedding_list
         else:
-            output = inserted_list
+            output = inserted_list or CollectionWriter.default_embedding_record()
 
         return output
 
@@ -3014,10 +3020,9 @@ class SQLiteWriter:
         """To complete deletion of an embedding, remove the json embedding_key from the text collection"""
 
         sql_instruction = f"UPDATE {self.library_name} " \
-                          f"SET embedding_flags = ''" \
-                          f"WHERE embedding_flags = '{embedding_key}';"
+                          f"SET embedding_flags = '' WHERE embedding_flags = ?"
 
-        self.conn.cursor().execute(sql_instruction)
+        self.conn.cursor().execute(sql_instruction, (embedding_key,))
         self.conn.commit()
         self.conn.close()
 
