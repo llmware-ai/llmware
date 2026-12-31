@@ -20,7 +20,7 @@
 
     We would recommend any of the following 'no-install' vector db options:
 
-        -- milvus lite:  `pip3 install pymilvus`      [available starting in llmware>=0.3.0 on Mac/Linux]
+        -- milvus lite:  `pip3 install pymilvus`
         -- chromadb:     `pip3 install chromadb`
         -- lancedb:      `pip3 install lancedb`
         -- faiss:        `pip3 install faiss`
@@ -135,9 +135,8 @@ if __name__ == "__main__":
 
     LLMWareConfig().set_active_db("sqlite")
 
-    #   we will use one of the most popular open source embedding models by jina-ai
-    #   e.g., jinaai/jina-embeddings-v2-base-en
-    embedding_model = "jina-small-en-v2"
+    #   we will use one of the classic small open source embedding models
+    embedding_model = "mini-lm-sbert"
 
     #   Select a 'no install' vector db
 
@@ -153,14 +152,13 @@ if __name__ == "__main__":
     # pick any name for the library
     lib_name = "example_5_library"
 
-    example_models = ["bling-phi-3-gguf", "llmware/bling-1b-0.1", "llmware/dragon-yi-6b-gguf"]
+    example_models = ["bling-phi-3-gguf",
+                      "llama-3.2-3b-instruct-gguf",
+                      "llmware/bling-1b-0.1",
+                      "llmware/dragon-yi-6b-gguf"]
 
     # use local cpu model
     llm_model_name = example_models[0]
-
-    #   to swap in a gpt-4 openai model - uncomment these two lines
-    #   llm_model_name = "gpt-4"
-    #   os.environ["USER_MANAGED_OPENAI_API_KEY"] = "<insert-your-openai-key>"
 
     semantic_rag(lib_name, embedding_model, llm_model_name)
 
