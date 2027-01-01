@@ -1196,7 +1196,7 @@ class Parser:
         return output
 
     def parse_text(self, input_fp, write_to_db=True, save_history=True, dupe_check=False,copy_to_library=False,
-                   text_chunk_size=None, key_list=None, interpret_as_table=False,delimiter=",", separator="\n",
+                   text_chunk_size=600, key_list=None, interpret_as_table=False,delimiter=",", separator="\n",
                    batch_size=1, encoding="utf-8-sig", errors="ignore"):
 
         """ Main entry point to parser for .txt, .csv, .json, .jsonl, .tsv and .md files """
