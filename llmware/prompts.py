@@ -147,15 +147,6 @@ class Prompt:
         self.llm_max_output_len = 200
 
         # state attributes
-        if prompt_id:
-            PromptState(self).load_state(prompt_id)
-            self.prompt_id = prompt_id
-        else:
-            new_prompt_id = PromptState(self).issue_new_prompt_id()
-            self.prompt_id = PromptState(self).initiate_new_state_session(new_prompt_id)
-
-            logger.debug(f"update: Prompt - creating new prompt id - {new_prompt_id}")
-      
         self.save_prompt_state = save_state
 
         #   interaction_history is the main running 'active' tracker of current prompt history
@@ -168,6 +159,15 @@ class Prompt:
         #   --"prompt" & "llm_response" response
 
         self.dialog_tracker = []
+
+        if prompt_id:
+            self.prompt_id = prompt_id
+            self.load_state(prompt_id)
+        else:
+            new_prompt_id = PromptState(self).issue_new_prompt_id()
+            self.prompt_id = PromptState(self).initiate_new_state_session(new_prompt_id)
+
+            logger.debug(f"update: Prompt - creating new prompt id - {new_prompt_id}")
 
         self.llm_state_vars = ["llm_response", "prompt",
                                "instruction", "usage", "time_stamp", "calling_app_ID", "account_name",
@@ -328,9 +328,10 @@ class Prompt:
 
         """ Loads an existing prompt history state by prompt_id from prompt history """
 
-        PromptState(self).load_state(prompt_id,clear_current_state=clear_current_state)
-        for entries in self.interaction_history:
-            self.dialog_tracker.append({"user": entries["prompt"], "bot": entries["llm_response"]})
+        PromptState(self).load_state(prompt_id, clear_current_state=clear_current_state)
+        self.dialog_tracker = [
+            {"user": entry["prompt"], "bot": entry["llm_response"]} for entry in self.interaction_history
+        ]
 
         return self
 
