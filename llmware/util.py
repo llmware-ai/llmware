@@ -2086,7 +2086,8 @@ class Sources:
                     block_id = 1
 
             # keep aggregating text batch up to the size of the target context_window for selected model
-            if (t + token_counter) < self.context_window_size:
+            # - a sample that fills the window on its own opens the first batch, rather than leaving an empty one
+            if (t + token_counter) < self.context_window_size or not batch_metadata:
 
                 # appends separator at end of sample text before adding the next chunk of text
                 current_batch += samples[x]["text"] + self.batch_separator
@@ -2238,7 +2239,7 @@ class Sources:
             starter = stopper
             stopper = min((x+1)*max_size,sample_len)
             new_chunk_tokens = sample_tokens[starter:stopper]
-            new_dict = base_dict
+            new_dict = dict(base_dict)
             new_dict.update({"text":self.tokenizer.decode(new_chunk_tokens)})
             chunks.append(new_dict)
 
