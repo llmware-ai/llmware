@@ -1381,12 +1381,13 @@ class QualityCheck:
         confirmations = []
         unconfirmations = []
 
-        tokens = ai_gen_output.split(" ")
-        percent_on = -1
+        # split on any whitespace character - a number can be at the end of a line or a source
+        tokens = re.split(r"\s", ai_gen_output)
         char_counter = 0
 
         for i, tok in enumerate(tokens):
 
+            percent_on = -1
             tok_len = len(tok)
 
             # minimal cleaning of tokens
@@ -1432,18 +1433,17 @@ class QualityCheck:
 
         # iterate thru all of the numbers generated - and look for match in evidence
         found_confirming_match = []
-        tokens = evidence.split(" ")
-        evidence_char_counter = 0
-        percent_on = -1
+        tokens = re.split(r"\s", evidence)
         current_str_token = ""
 
         for x in range(0, len(ai_numbers)):
             match_tmp = -1
             match_token = -1
 
-            percent_on = -1
+            evidence_char_counter = 0
             for i, tok in enumerate(tokens):
 
+                percent_on = -1
                 tok_len = len(tok)
 
                 if tok.endswith("\n"):
@@ -1502,7 +1502,7 @@ class QualityCheck:
 
                             starter = evidence_metadata[m]["evidence_start_char"]
                             stopper = evidence_metadata[m]["evidence_stop_char"]
-                            if starter <= char_counter <= stopper:
+                            if starter <= evidence_char_counter < stopper:
                                 minibatch = m
                                 break
 
